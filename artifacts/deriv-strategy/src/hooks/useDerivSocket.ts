@@ -19,49 +19,54 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const symbolRef = useRef(symbol);
   const lastSavedEpochRef = useRef<number | null>(null);
-  const candlesRef = useRef<Candle[]>([]);
 
-  // Keep refs in sync
-  useEffect(() => {
-    symbolRef.current = symbol;
-  }, [symbol]);
+  // Generation counter — incremented on every connect() call.
+  // Each onmessage closure captures its own gen; if genRef.current has moved
+  // on, the message belongs to a stale (closed) connection and is discarded.
+  const genRef = useRef(0);
 
-  useEffect(() => {
-    candlesRef.current = candles;
-  }, [candles]);
+  useEffect(() => { symbolRef.current = symbol; }, [symbol]);
 
   const createSignalMutation = useCreateSignal();
   const { toast } = useToast();
 
-  // Use refs for mutation and toast to keep connect stable
   const createSignalRef = useRef(createSignalMutation);
   const toastRef = useRef(toast);
   useEffect(() => { createSignalRef.current = createSignalMutation; }, [createSignalMutation]);
   useEffect(() => { toastRef.current = toast; }, [toast]);
 
   const connect = useCallback((sym: string) => {
+    // Cancel any pending reconnect
     if (reconnectRef.current) {
       clearTimeout(reconnectRef.current);
       reconnectRef.current = null;
     }
+    // Close the existing EventSource
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
     }
 
+    // Bump generation — all closures from previous connections will see a
+    // different gen and will bail out immediately.
+    const gen = ++genRef.current;
+
     setStatus("Connecting");
     setCandles([]);
     lastSavedEpochRef.current = null;
-    candlesRef.current = [];
 
     const es = new EventSource(getStreamUrl(sym));
     esRef.current = es;
 
     es.onopen = () => {
+      if (genRef.current !== gen) return;
       setStatus("Live");
     };
 
     es.onmessage = (event) => {
+      // Discard messages from stale connections
+      if (genRef.current !== gen) return;
+
       let parsed: { candle: Candle; isNew: boolean };
       try {
         parsed = JSON.parse(event.data);
@@ -72,20 +77,25 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       const { candle, isNew } = parsed;
 
       setCandles(prev => {
+        // Double-check gen inside the state updater too — prevents a rare
+        // race where the updater is queued just before genRef bumps.
+        if (genRef.current !== gen) return prev;
+
         const newArr = [...prev];
         const last = newArr[newArr.length - 1];
 
         if (!isNew) {
-          // History candle
+          // History candle — skip if already present or out of order
+          if (last && candle.epoch <= last.epoch) return prev;
           newArr.push(candle);
           return newArr;
         }
 
-        // Live update: either update last or append new
+        // Live update
         if (last && candle.epoch === last.epoch) {
           newArr[newArr.length - 1] = candle;
         } else if (!last || candle.epoch > last.epoch) {
-          // Closed candle — check for signal before appending
+          // A new candle opened — analyse the just-closed one
           if (last) {
             const analysis = analyzeSignal(newArr);
             if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
@@ -100,15 +110,15 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
                   macdValue: analysis.macdValue,
                   aoValue: analysis.aoValue,
                   maPosition: analysis.maPosition,
-                  price: analysis.price
-                }
+                  price: analysis.price,
+                },
               }, {
                 onSuccess: () => {
                   toastRef.current({
                     title: `Signal Saved: ${symbolRef.current}`,
                     description: `${analysis.direction} — ${analysis.confluenceScore}/4 confluence`,
                   });
-                }
+                },
               });
             }
           }
@@ -120,10 +130,13 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
     };
 
     es.onerror = () => {
+      if (genRef.current !== gen) return;
       setStatus("Disconnected");
       es.close();
       esRef.current = null;
-      reconnectRef.current = setTimeout(() => connect(symbolRef.current), 4000);
+      reconnectRef.current = setTimeout(() => {
+        if (genRef.current === gen) connect(symbolRef.current);
+      }, 4000);
     };
   }, []);
 
@@ -136,6 +149,8 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
         esRef.current.close();
         esRef.current = null;
       }
+      // Invalidate all pending closures
+      genRef.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

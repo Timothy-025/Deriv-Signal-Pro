@@ -97,6 +97,11 @@ export function MainChart({ candles, maValues }: MainChartProps) {
       }
     }
 
+    // Safety sort — lightweight-charts throws if data is not strictly ascending.
+    // This guards against any residual race conditions during instrument switches.
+    candleData.sort((a, b) => a.time - b.time);
+    maData.sort((a, b) => a.time - b.time);
+
     candleSeriesRef.current.setData(candleData as any);
     maSeriesRef.current.setData(maData as any);
   }, [candles, maValues]);
