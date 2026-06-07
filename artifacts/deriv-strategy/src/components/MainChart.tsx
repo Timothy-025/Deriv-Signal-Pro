@@ -106,5 +106,12 @@ export function MainChart({ candles, maValues }: MainChartProps) {
     maSeriesRef.current.setData(maData as any);
   }, [candles, maValues]);
 
-  return <div ref={chartContainerRef} className="w-full h-full" />;
+  return (
+    <div className="w-full h-full relative">
+      <div ref={chartContainerRef} className="w-full h-full" />
+      <div className="absolute top-2 right-2 z-10 bg-background/80 backdrop-blur px-2 py-0.5 rounded text-[10px] font-mono text-muted-foreground border border-border/50 pointer-events-none">
+        M15
+      </div>
+    </div>
+  );
 }

@@ -129,6 +129,16 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       });
     };
 
+    // Named error events forwarded from the backend (Deriv API errors)
+    es.addEventListener("error", (event: MessageEvent) => {
+      if (genRef.current !== gen) return;
+      // This is a named SSE "error" event (not a connection error)
+      try {
+        const { message } = JSON.parse(event.data);
+        console.warn("Deriv API error:", message);
+      } catch { /* ignore parse failures */ }
+    });
+
     es.onerror = () => {
       if (genRef.current !== gen) return;
       setStatus("Disconnected");

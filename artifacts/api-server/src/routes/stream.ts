@@ -14,15 +14,18 @@ router.get("/stream/:symbol", (req, res) => {
 
   res.write(": connected\n\n");
 
-  const listener = (candle: Candle, isNew: boolean) => {
-    const payload = JSON.stringify({ candle, isNew });
-    res.write(`data: ${payload}\n\n`);
+  const onCandle = (candle: Candle, isNew: boolean) => {
+    res.write(`data: ${JSON.stringify({ candle, isNew })}\n\n`);
   };
 
-  derivManager.subscribe(symbol, listener);
+  const onError = (code: string, message: string) => {
+    res.write(`event: error\ndata: ${JSON.stringify({ code, message })}\n\n`);
+  };
+
+  derivManager.subscribe(symbol, onCandle, onError);
 
   req.on("close", () => {
-    derivManager.unsubscribe(symbol, listener);
+    derivManager.unsubscribe(symbol, onCandle, onError);
     res.end();
   });
 });

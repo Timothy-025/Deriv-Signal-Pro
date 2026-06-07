@@ -51,11 +51,22 @@ router.get("/signals/stats", async (req, res) => {
       })
       .from(signalsTable);
 
+    // PostgreSQL rejects ORDER BY on a column not in the SELECT list with DISTINCT.
+    // Use a subquery pattern: grab the latest row per symbol via a window function instead.
     const recentRows = await db
-      .selectDistinct({ symbol: signalsTable.symbol })
+      .select({ symbol: signalsTable.symbol })
       .from(signalsTable)
       .orderBy(desc(signalsTable.createdAt))
-      .limit(5);
+      .limit(50)
+      .then(rows => {
+        const seen = new Set<string>();
+        const unique: { symbol: string }[] = [];
+        for (const row of rows) {
+          if (!seen.has(row.symbol)) { seen.add(row.symbol); unique.push(row); }
+          if (unique.length >= 5) break;
+        }
+        return unique;
+      });
 
     res.json({
       totalSignals: Number(totals.totalSignals),

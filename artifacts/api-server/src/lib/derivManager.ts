@@ -10,18 +10,32 @@ export interface Candle {
 }
 
 type CandleListener = (candle: Candle, isNew: boolean) => void;
+type ErrorListener = (code: string, message: string) => void;
 
 const DERIV_WS_URL = "wss://ws.binaryws.com/websockets/v3?app_id=1";
 const RECONNECT_DELAY = 3000;
+const PING_INTERVAL_MS = 25_000;
+
+let reqIdCounter = 1;
+function nextReqId() { return reqIdCounter++; }
 
 class DerivManager {
   private ws: WebSocket | null = null;
   private connected = false;
   private pendingMessages: string[] = [];
-  private listeners = new Map<string, Set<CandleListener>>();
-  private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-  private activeSymbol: string | null = null;
+  private listeners     = new Map<string, Set<CandleListener>>();
+  private errListeners  = new Map<string, Set<ErrorListener>>();
   private historyBuffer = new Map<string, Candle[]>();
+  private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+  private pingInterval: ReturnType<typeof setInterval> | null = null;
+
+  // Track which req_id maps to which symbol so we can route responses correctly
+  private reqIdToSymbol = new Map<number, string>();
+
+  // The symbol whose subscription is live on Deriv right now
+  private activeSymbol: string | null = null;
+  // Whether a subscribe call is already pending (prevents double-subscribe on reconnect)
+  private subscribePending = false;
 
   constructor() {
     this.connect();
@@ -36,14 +50,30 @@ class DerivManager {
     this.ws.on("open", () => {
       this.connected = true;
       logger.info("DerivManager: connected to Deriv");
+
+      // Capture and clear pending state BEFORE flushing so we can decide below.
+      const hadPending = this.subscribePending;
+      this.subscribePending = false;
+
+      // Flush queued messages first (may include subscribe messages)
       for (const msg of this.pendingMessages) {
         this.ws!.send(msg);
       }
       this.pendingMessages = [];
 
-      if (this.activeSymbol) {
+      // Only call subscribeSymbol if there was no pending subscribe in the queue.
+      // (On reconnect with no queued subscribe, re-establish the subscription.)
+      if (this.activeSymbol && !hadPending) {
         this.subscribeSymbol(this.activeSymbol);
       }
+
+      // Keep-alive ping
+      if (this.pingInterval) clearInterval(this.pingInterval);
+      this.pingInterval = setInterval(() => {
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ ping: 1 }));
+        }
+      }, PING_INTERVAL_MS);
     });
 
     this.ws.on("message", (data) => {
@@ -52,7 +82,9 @@ class DerivManager {
 
     this.ws.on("close", () => {
       this.connected = false;
-      logger.info("DerivManager: Deriv WS closed, reconnecting...");
+      this.subscribePending = false;
+      if (this.pingInterval) { clearInterval(this.pingInterval); this.pingInterval = null; }
+      logger.info("DerivManager: Deriv WS closed, reconnecting…");
       this.reconnectTimeout = setTimeout(() => this.connect(), RECONNECT_DELAY);
     });
 
@@ -71,17 +103,27 @@ class DerivManager {
   }
 
   private subscribeSymbol(symbol: string) {
+    this.subscribePending = true;
+
+    const histId  = nextReqId();
+    const subId   = nextReqId();
+    this.reqIdToSymbol.set(histId, symbol);
+    this.reqIdToSymbol.set(subId,  symbol);
+
+    // Forget any existing candle subscription before subscribing to a new one
     this.send({ forget_all: "candles" });
 
+    // Fetch 150-candle history (no subscription)
     this.send({
       ticks_history: symbol,
-      adjust_start_time: 1,
       count: 150,
       end: "latest",
       granularity: 900,
-      style: "candles"
+      style: "candles",
+      req_id: histId,
     });
 
+    // Live subscription (returns 1 recent candle + starts OHLC stream)
     this.send({
       ticks_history: symbol,
       subscribe: 1,
@@ -89,63 +131,94 @@ class DerivManager {
       end: "latest",
       granularity: 900,
       style: "candles",
-      adjust_start_time: 1
+      adjust_start_time: 1,
+      req_id: subId,
     });
+
+    logger.info({ symbol, histId, subId }, "DerivManager: subscribing");
   }
 
   private handleMessage(raw: string) {
     let data: any;
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      return;
-    }
+    try { data = JSON.parse(raw); } catch { return; }
+
+    // Ping/pong — ignore
+    if (data.msg_type === "ping" || data.msg_type === "pong") return;
 
     if (data.error) {
-      logger.warn({ error: data.error }, "DerivManager: API error");
+      // Identify which symbol this error belongs to via req_id or activeSymbol
+      const reqId = data.req_id as number | undefined;
+      const sym   = (reqId && this.reqIdToSymbol.get(reqId)) ?? this.activeSymbol;
+
+      logger.error(
+        { error: data.error, symbol: sym },
+        "DerivManager: Deriv API error"
+      );
+
+      // Propagate error to all waiting SSE clients for this symbol
+      if (sym) {
+        const errListeners = this.errListeners.get(sym);
+        if (errListeners) {
+          for (const fn of errListeners) {
+            fn(String(data.error.code ?? "UNKNOWN"), data.error.message ?? "Unknown error");
+          }
+        }
+      }
       return;
     }
 
-    const symbol = data.echo_req?.ticks_history ?? this.activeSymbol;
+    // Resolve symbol from req_id first, then echo_req, then activeSymbol
+    const reqId  = data.req_id as number | undefined;
+    const symbol = (reqId && this.reqIdToSymbol.get(reqId))
+                ?? data.echo_req?.ticks_history
+                ?? (data.ohlc?.symbol)
+                ?? this.activeSymbol;
+
     if (!symbol) return;
 
-    if ((data.msg_type === "history" || data.msg_type === "candles") && data.candles) {
+    if ((data.msg_type === "candles" || data.msg_type === "history") && data.candles) {
       const candles: Candle[] = data.candles.map((c: any) => ({
         epoch: Number(c.epoch),
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close)
+        open:  Number(c.open),
+        high:  Number(c.high),
+        low:   Number(c.low),
+        close: Number(c.close),
       }));
-      this.historyBuffer.set(symbol, candles);
+
+      // Merge into history buffer (don't overwrite longer history with shorter)
+      const existing = this.historyBuffer.get(symbol) ?? [];
+      if (candles.length >= existing.length) {
+        this.historyBuffer.set(symbol, candles);
+      }
+
+      logger.info({ symbol, count: candles.length }, "DerivManager: received history");
 
       const listeners = this.listeners.get(symbol);
       if (listeners) {
         for (const candle of candles) {
-          for (const listener of listeners) {
-            listener(candle, false);
-          }
+          for (const fn of listeners) fn(candle, false);
         }
       }
     }
 
     if (data.msg_type === "ohlc") {
       const ohlc = data.ohlc;
-      const sym = ohlc.symbol ?? symbol;
+      const sym  = ohlc.symbol ?? symbol;
       const candle: Candle = {
         epoch: Number(ohlc.open_time ?? ohlc.epoch),
-        open: Number(ohlc.open),
-        high: Number(ohlc.high),
-        low: Number(ohlc.low),
-        close: Number(ohlc.close)
+        open:  Number(ohlc.open),
+        high:  Number(ohlc.high),
+        low:   Number(ohlc.low),
+        close: Number(ohlc.close),
       };
 
-      const buf = this.historyBuffer.get(sym) ?? [];
+      const buf  = this.historyBuffer.get(sym) ?? [];
       const last = buf[buf.length - 1];
-      let isNew = false;
+      let isNew  = false;
 
       if (!last || candle.epoch > last.epoch) {
         buf.push(candle);
+        if (buf.length > 300) buf.shift();
         isNew = true;
       } else if (last && candle.epoch === last.epoch) {
         buf[buf.length - 1] = candle;
@@ -154,48 +227,37 @@ class DerivManager {
 
       const listeners = this.listeners.get(sym);
       if (listeners) {
-        for (const listener of listeners) {
-          listener(candle, isNew);
-        }
+        for (const fn of listeners) fn(candle, isNew);
       }
     }
   }
 
-  switchSymbol(symbol: string) {
-    if (this.activeSymbol === symbol) return;
-    this.activeSymbol = symbol;
-    this.historyBuffer.set(symbol, []);
+  subscribe(symbol: string, onCandle: CandleListener, onError: ErrorListener) {
+    if (!this.listeners.has(symbol))    this.listeners.set(symbol, new Set());
+    if (!this.errListeners.has(symbol)) this.errListeners.set(symbol, new Set());
 
-    if (this.connected) {
-      this.subscribeSymbol(symbol);
-    }
-  }
-
-  subscribe(symbol: string, listener: CandleListener) {
-    if (!this.listeners.has(symbol)) {
-      this.listeners.set(symbol, new Set());
-    }
-    this.listeners.get(symbol)!.add(listener);
+    this.listeners.get(symbol)!.add(onCandle);
+    this.errListeners.get(symbol)!.add(onError);
 
     if (this.activeSymbol !== symbol) {
-      this.switchSymbol(symbol);
-    } else {
-      const buf = this.historyBuffer.get(symbol) ?? [];
-      for (const candle of buf) {
-        listener(candle, false);
+      this.activeSymbol = symbol;
+      this.historyBuffer.set(symbol, []);
+      if (this.connected) {
+        this.subscribeSymbol(symbol);
+      } else {
+        // Will be subscribed when WS reconnects
+        this.subscribePending = true;
       }
+    } else {
+      // Same symbol already active — replay history to new listener
+      const buf = this.historyBuffer.get(symbol) ?? [];
+      for (const candle of buf) onCandle(candle, false);
     }
   }
 
-  unsubscribe(symbol: string, listener: CandleListener) {
-    this.listeners.get(symbol)?.delete(listener);
-  }
-
-  hasListeners(): boolean {
-    for (const set of this.listeners.values()) {
-      if (set.size > 0) return true;
-    }
-    return false;
+  unsubscribe(symbol: string, onCandle: CandleListener, onError: ErrorListener) {
+    this.listeners.get(symbol)?.delete(onCandle);
+    this.errListeners.get(symbol)?.delete(onError);
   }
 }
 
