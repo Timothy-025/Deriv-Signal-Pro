@@ -3,13 +3,17 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Deriv Strategy Analyzer API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: instruments
+    description: Deriv synthetic instruments
+  - name: signals
+    description: Trade signals
 paths:
   /healthz:
     get:
@@ -24,6 +28,79 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /instruments:
+    get:
+      operationId: listInstruments
+      tags: [instruments]
+      summary: List available Deriv synthetic indices
+      responses:
+        "200":
+          description: List of instruments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Instrument"
+
+  /signals:
+    get:
+      operationId: listSignals
+      tags: [signals]
+      summary: Get recent signal history
+      parameters:
+        - name: symbol
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Recent signals
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Signal"
+    post:
+      operationId: createSignal
+      tags: [signals]
+      summary: Save a detected signal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignalInput"
+      responses:
+        "201":
+          description: Signal saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Signal"
+
+  /signals/stats:
+    get:
+      operationId: getSignalStats
+      tags: [signals]
+      summary: Get signal statistics summary
+      responses:
+        "200":
+          description: Signal statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalStats"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +111,88 @@ components:
       required:
         - status
 
+    Instrument:
+      type: object
+      required: [symbol, displayName, category]
+      properties:
+        symbol:
+          type: string
+          description: Deriv symbol (e.g. R_100)
+        displayName:
+          type: string
+          description: Human-readable name (e.g. Volatility 100 Index)
+        category:
+          type: string
+          description: Category (e.g. Volatility, Jump)
+
+    Signal:
+      type: object
+      required: [id, symbol, direction, confluenceScore, rsiValue, macdValue, aoValue, maPosition, price, createdAt]
+      properties:
+        id:
+          type: integer
+        symbol:
+          type: string
+        direction:
+          type: string
+          description: BUY, SELL, or WAIT
+        confluenceScore:
+          type: integer
+          description: Number of aligned indicators (0-4)
+        isValid:
+          type: boolean
+          description: True if all 4 indicators align
+        rsiValue:
+          type: number
+        macdValue:
+          type: number
+        aoValue:
+          type: number
+        maPosition:
+          type: string
+          description: above or below MA
+        price:
+          type: number
+        createdAt:
+          type: string
+          format: date-time
+
+    SignalInput:
+      type: object
+      required: [symbol, direction, confluenceScore, rsiValue, macdValue, aoValue, maPosition, price]
+      properties:
+        symbol:
+          type: string
+        direction:
+          type: string
+        confluenceScore:
+          type: integer
+        isValid:
+          type: boolean
+        rsiValue:
+          type: number
+        macdValue:
+          type: number
+        aoValue:
+          type: number
+        maPosition:
+          type: string
+        price:
+          type: number
+
+    SignalStats:
+      type: object
+      required: [totalSignals, buySignals, sellSignals, validSignals, recentSymbols]
+      properties:
+        totalSignals:
+          type: integer
+        buySignals:
+          type: integer
+        sellSignals:
+          type: integer
+        validSignals:
+          type: integer
+        recentSymbols:
+          type: array
+          items:
+            type: string

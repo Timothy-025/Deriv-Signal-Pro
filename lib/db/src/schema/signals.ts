@@ -1,0 +1,21 @@
+import { pgTable, serial, text, integer, boolean, numeric, timestamp } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod/v4";
+
+export const signalsTable = pgTable("signals", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  direction: text("direction").notNull(), // BUY | SELL | WAIT
+  confluenceScore: integer("confluence_score").notNull(),
+  isValid: boolean("is_valid").notNull().default(false),
+  rsiValue: numeric("rsi_value", { precision: 10, scale: 4 }).notNull(),
+  macdValue: numeric("macd_value", { precision: 10, scale: 6 }).notNull(),
+  aoValue: numeric("ao_value", { precision: 10, scale: 6 }).notNull(),
+  maPosition: text("ma_position").notNull(), // above | below
+  price: numeric("price", { precision: 18, scale: 6 }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, createdAt: true });
+export type InsertSignal = z.infer<typeof insertSignalSchema>;
+export type Signal = typeof signalsTable.$inferSelect;

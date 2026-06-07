@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Deriv Strategy Analyzer"
+version = "1.0.0"
+id = "artifacts/deriv-strategy"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19893
+
+[services.development]
+run = "pnpm --filter @workspace/deriv-strategy run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/deriv-strategy", "run", "build" ]
+publicDir = "artifacts/deriv-strategy/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19893"
+BASE_PATH = "/"
