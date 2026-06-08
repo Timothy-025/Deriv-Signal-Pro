@@ -25,9 +25,10 @@ export interface Signal {
   direction: string;
   /** Number of aligned indicators (0-4) */
   confluenceScore: number;
-  /** True if all 4 indicators align */
+  /** True if confluenceScore >= 3 */
   isValid?: boolean;
-  rsiValue: number;
+  /** Stochastic slow %K value at signal time */
+  stochValue: number;
   macdValue: number;
   aoValue: number;
   /** above or below MA */
@@ -41,7 +42,7 @@ export interface SignalInput {
   direction: string;
   confluenceScore: number;
   isValid?: boolean;
-  rsiValue: number;
+  stochValue: number;
   macdValue: number;
   aoValue: number;
   maPosition: string;

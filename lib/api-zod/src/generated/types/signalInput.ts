@@ -11,7 +11,7 @@ export interface SignalInput {
   direction: string;
   confluenceScore: number;
   isValid?: boolean;
-  rsiValue: number;
+  stochValue: number;
   macdValue: number;
   aoValue: number;
   maPosition: string;

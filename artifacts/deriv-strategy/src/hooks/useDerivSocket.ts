@@ -106,7 +106,7 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
                   direction: analysis.direction,
                   confluenceScore: analysis.confluenceScore,
                   isValid: analysis.isValid,
-                  rsiValue: analysis.rsiValue,
+                  stochValue: analysis.stochValue,
                   macdValue: analysis.macdValue,
                   aoValue: analysis.aoValue,
                   maPosition: analysis.maPosition,

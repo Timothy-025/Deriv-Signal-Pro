@@ -127,7 +127,7 @@ components:
 
     Signal:
       type: object
-      required: [id, symbol, direction, confluenceScore, rsiValue, macdValue, aoValue, maPosition, price, createdAt]
+      required: [id, symbol, direction, confluenceScore, stochValue, macdValue, aoValue, maPosition, price, createdAt]
       properties:
         id:
           type: integer
@@ -141,9 +141,10 @@ components:
           description: Number of aligned indicators (0-4)
         isValid:
           type: boolean
-          description: True if all 4 indicators align
-        rsiValue:
+          description: True if confluenceScore >= 3
+        stochValue:
           type: number
+          description: Stochastic slow %K value at signal time
         macdValue:
           type: number
         aoValue:
@@ -159,7 +160,7 @@ components:
 
     SignalInput:
       type: object
-      required: [symbol, direction, confluenceScore, rsiValue, macdValue, aoValue, maPosition, price]
+      required: [symbol, direction, confluenceScore, stochValue, macdValue, aoValue, maPosition, price]
       properties:
         symbol:
           type: string
@@ -169,7 +170,7 @@ components:
           type: integer
         isValid:
           type: boolean
-        rsiValue:
+        stochValue:
           type: number
         macdValue:
           type: number

@@ -23,7 +23,7 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
     );
   }
 
-  const { direction, confluenceScore, isValid, rsiValue, macdValue, aoValue, maPosition, price } = analysis;
+  const { direction, confluenceScore, isValid, stochValue, macdValue, aoValue, maPosition, price } = analysis;
 
   const directionColor =
     direction === "BUY"  ? "text-primary bg-primary/10 border-primary shadow-[0_0_20px_rgba(0,255,128,0.2)]" :
@@ -34,16 +34,22 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
     ? <Check className="text-primary" size={14} />
     : <X className="text-destructive" size={14} />;
 
-  const rsiOk  = direction === "BUY" ? rsiValue < 40  : direction === "SELL" ? rsiValue > 60  : false;
-  const macdOk = direction === "BUY" ? macdValue > 0  : direction === "SELL" ? macdValue < 0  : false;
-  const aoOk   = direction === "BUY" ? aoValue > 0    : direction === "SELL" ? aoValue < 0    : false;
-  const maOk   = direction === "BUY" ? maPosition === "below" : direction === "SELL" ? maPosition === "above" : false;
+  // STOCH: oversold (<20) confirms BUY, overbought (>80) confirms SELL
+  const stochOk = direction === "BUY"  ? stochValue < 20
+                : direction === "SELL" ? stochValue > 80
+                : false;
+  const macdOk  = direction === "BUY"  ? macdValue > 0  : direction === "SELL" ? macdValue < 0  : false;
+  const aoOk    = direction === "BUY"  ? aoValue > 0    : direction === "SELL" ? aoValue < 0    : false;
+  // Price vs MA: BUY = price ABOVE MA, SELL = price BELOW MA
+  const maOk    = direction === "BUY"  ? maPosition === "above"
+                : direction === "SELL" ? maPosition === "below"
+                : false;
 
   const indicators = [
-    { label: "RSI",         value: rsiValue.toFixed(2),  ok: rsiOk  },
-    { label: "MACD",        value: macdValue.toFixed(4), ok: macdOk },
-    { label: "AO",          value: aoValue.toFixed(4),   ok: aoOk   },
-    { label: "PRICE vs MA", value: maPosition.toUpperCase(), ok: maOk },
+    { label: "STOCH %K",    value: stochValue.toFixed(2),  ok: stochOk },
+    { label: "MACD",        value: macdValue.toFixed(4),   ok: macdOk  },
+    { label: "AO",          value: aoValue.toFixed(4),     ok: aoOk    },
+    { label: "PRICE vs MA", value: maPosition.toUpperCase(), ok: maOk  },
   ];
 
   /* ── Compact (mobile inline) ── */
@@ -53,7 +59,6 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
         <div className="absolute inset-0 pointer-events-none opacity-[0.03] bg-[linear-gradient(rgba(255,255,255,0)_50%,rgba(0,0,0,1)_50%)] bg-[length:100%_4px]" />
 
         <CardContent className="p-3 relative z-10">
-          {/* Top row: price + badge + signal */}
           <div className="flex items-center justify-between mb-3">
             <div>
               <p className="text-[10px] font-mono text-muted-foreground tracking-wider uppercase">{instrument}</p>
@@ -72,7 +77,6 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
             </div>
           </div>
 
-          {/* Indicators: 2×2 grid */}
           <div className="grid grid-cols-2 gap-2 font-mono text-xs">
             {indicators.map(({ label, value, ok }) => (
               <div key={label} className="flex items-center justify-between px-2 py-1.5 rounded bg-muted/30 border border-border/50">

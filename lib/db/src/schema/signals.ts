@@ -8,7 +8,7 @@ export const signalsTable = pgTable("signals", {
   direction: text("direction").notNull(), // BUY | SELL | WAIT
   confluenceScore: integer("confluence_score").notNull(),
   isValid: boolean("is_valid").notNull().default(false),
-  rsiValue: numeric("rsi_value", { precision: 10, scale: 4 }).notNull(),
+  stochValue: numeric("stoch_value", { precision: 10, scale: 4 }).notNull(),
   macdValue: numeric("macd_value", { precision: 10, scale: 6 }).notNull(),
   aoValue: numeric("ao_value", { precision: 10, scale: 6 }).notNull(),
   maPosition: text("ma_position").notNull(), // above | below

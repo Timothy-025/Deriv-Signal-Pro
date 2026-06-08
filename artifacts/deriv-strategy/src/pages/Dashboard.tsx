@@ -2,9 +2,9 @@ import { useState, useMemo } from "react";
 import { useListInstruments } from "@workspace/api-client-react";
 import { useDerivSocket } from "../hooks/useDerivSocket";
 import { analyzeSignal } from "../utils/signalAnalyzer";
-import { calcMA, calcRSI, calcMACD, calcAO } from "../utils/indicators";
+import { calcMA, calcStoch, calcMACD, calcAO } from "../utils/indicators";
 import { MainChart } from "../components/MainChart";
-import { RSIChart, MACDChart, AOChart } from "../components/IndicatorCharts";
+import { StochChart, MACDChart, AOChart } from "../components/IndicatorCharts";
 import { SignalCard } from "../components/SignalCard";
 import { MobileSignalBar } from "../components/MobileSignalBar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -21,11 +21,11 @@ export default function Dashboard() {
     setActiveSymbol(newSymbol);
   };
 
-  const maValues  = useMemo(() => calcMA(candles),   [candles]);
-  const rsiValues = useMemo(() => calcRSI(candles),  [candles]);
-  const macdValues= useMemo(() => calcMACD(candles), [candles]);
-  const aoValues  = useMemo(() => calcAO(candles),   [candles]);
-  const analysis  = useMemo(() => analyzeSignal(candles), [candles]);
+  const maValues    = useMemo(() => calcMA(candles),    [candles]);
+  const stochValues = useMemo(() => calcStoch(candles), [candles]);
+  const macdValues  = useMemo(() => calcMACD(candles),  [candles]);
+  const aoValues    = useMemo(() => calcAO(candles),    [candles]);
+  const analysis    = useMemo(() => analyzeSignal(candles), [candles]);
 
   const chartData = useMemo(() => {
     if (candles.length === 0) return [];
@@ -33,15 +33,16 @@ export default function Dashboard() {
     return candles.slice(startIndex).map((c, i) => {
       const gi = startIndex + i;
       return {
-        time: new Date(c.epoch * 1000).toLocaleTimeString(),
-        rsi:    rsiValues[gi]           ?? 0,
-        macd:   macdValues[gi]?.macdLine   ?? 0,
-        signal: macdValues[gi]?.signalLine ?? 0,
-        hist:   macdValues[gi]?.histogram  ?? 0,
-        ao:     aoValues[gi]            ?? 0,
+        time:   new Date(c.epoch * 1000).toLocaleTimeString(),
+        stochK: stochValues[gi]?.k          ?? 50,
+        stochD: stochValues[gi]?.d          ?? 50,
+        macd:   macdValues[gi]?.macdLine    ?? 0,
+        signal: macdValues[gi]?.signalLine  ?? 0,
+        hist:   macdValues[gi]?.histogram   ?? 0,
+        ao:     aoValues[gi]                ?? 0,
       };
     });
-  }, [candles, rsiValues, macdValues, aoValues]);
+  }, [candles, stochValues, macdValues, aoValues]);
 
   const isMobile = useIsMobile();
   const instrumentName = instruments?.find(i => i.symbol === symbol)?.displayName ?? symbol;
@@ -70,8 +71,8 @@ export default function Dashboard() {
         <div className="flex items-center gap-1.5 font-mono text-xs shrink-0">
           <span className="hidden sm:inline text-muted-foreground">STATUS</span>
           <Badge variant="outline" className={`text-[10px] md:text-xs px-1.5 py-0
-            ${status === "Live"         ? "text-primary border-primary bg-primary/10"          : ""}
-            ${status === "Connecting"   ? "text-yellow-400 border-yellow-400 bg-yellow-400/10" : ""}
+            ${status === "Live"         ? "text-primary border-primary bg-primary/10"           : ""}
+            ${status === "Connecting"   ? "text-yellow-400 border-yellow-400 bg-yellow-400/10"  : ""}
             ${status === "Disconnected" ? "text-destructive border-destructive bg-destructive/10" : ""}
           `}>
             {status}
@@ -79,7 +80,7 @@ export default function Dashboard() {
         </div>
       </header>
 
-      {/* ── Mobile signal bar (collapsed summary, always visible) ── */}
+      {/* ── Mobile signal bar ── */}
       <div className="md:hidden flex-shrink-0">
         <MobileSignalBar analysis={analysis} instrument={instrumentName} />
       </div>
@@ -87,7 +88,6 @@ export default function Dashboard() {
       {/* ── Body ── */}
       <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden">
         {isMobile ? (
-          /* Mobile: single column stack */
           <div className="flex flex-col gap-3 p-3">
             <div className="rounded-lg border border-border bg-card overflow-hidden relative shadow-md" style={{ height: 260 }}>
               {candles.length > 0 ? (
@@ -103,9 +103,9 @@ export default function Dashboard() {
 
             <div className="flex gap-3 overflow-x-auto pb-1 snap-x">
               {([
-                { label: "RSI (14)",       Chart: RSIChart  },
-                { label: "MACD (12,26,9)", Chart: MACDChart },
-                { label: "AO (5,34)",      Chart: AOChart   },
+                { label: "STOCH (19,4,4)", Chart: StochChart },
+                { label: "MACD (12,26,9)", Chart: MACDChart  },
+                { label: "AO (5,34)",      Chart: AOChart     },
               ] as const).map(({ label, Chart }) => (
                 <div
                   key={label}
@@ -121,7 +121,6 @@ export default function Dashboard() {
             </div>
           </div>
         ) : (
-          /* Desktop: 4-col grid */
           <div className="grid grid-cols-4 h-full gap-4 p-4">
             <div className="col-span-3 flex flex-col gap-4 min-h-0">
               <div className="flex-[2] rounded-lg border border-border bg-card overflow-hidden relative shadow-md min-h-0">
@@ -135,9 +134,9 @@ export default function Dashboard() {
               </div>
               <div className="flex-1 grid grid-cols-3 gap-4 min-h-0">
                 {([
-                  { label: "RSI (14)",       Chart: RSIChart  },
-                  { label: "MACD (12,26,9)", Chart: MACDChart },
-                  { label: "AO (5,34)",      Chart: AOChart   },
+                  { label: "STOCH (19,4,4)", Chart: StochChart },
+                  { label: "MACD (12,26,9)", Chart: MACDChart  },
+                  { label: "AO (5,34)",      Chart: AOChart     },
                 ] as const).map(({ label, Chart }) => (
                   <div key={label} className="rounded-lg border border-border bg-card p-2 flex flex-col relative shadow-md min-h-0">
                     <div className="text-xs font-mono text-muted-foreground absolute top-2 left-2 z-10 bg-card/80 backdrop-blur rounded px-1">{label}</div>

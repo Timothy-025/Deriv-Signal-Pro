@@ -1,4 +1,4 @@
-import { Candle, calcMA, calcRSI, calcMACD, calcAO } from "./indicators";
+import { Candle, calcMA, calcStoch, calcMACD, calcAO } from "./indicators";
 
 export type SignalDirection = "BUY" | "SELL" | "WAIT";
 
@@ -6,7 +6,8 @@ export type AnalysisResult = {
   direction: SignalDirection;
   confluenceScore: number;
   isValid: boolean;
-  rsiValue: number;
+  stochValue: number;   // Slow %K
+  stochDValue: number;  // %D
   macdValue: number;
   aoValue: number;
   maPosition: "above" | "below" | "on";
@@ -14,46 +15,54 @@ export type AnalysisResult = {
 };
 
 export function analyzeSignal(candles: Candle[]): AnalysisResult | null {
-  if (candles.length < 35) return null; // Need enough history for AO and MACD
+  // Need enough bars for STOCH(19,4,4): 19 + 4 + 4 − 2 = 25, plus MACD(26) and AO(34)
+  if (candles.length < 40) return null;
 
-  const maValues = calcMA(candles);
-  const rsiValues = calcRSI(candles);
-  const macdValues = calcMACD(candles);
-  const aoValues = calcAO(candles);
+  const maValues   = calcMA(candles);
+  const stochValues = calcStoch(candles);
+  const macdValues  = calcMACD(candles);
+  const aoValues    = calcAO(candles);
 
-  const lastIndex = candles.length - 1;
-  
+  const lastIndex   = candles.length - 1;
   const latestClose = candles[lastIndex].close;
-  const maValue = maValues[lastIndex];
-  const rsi = rsiValues[lastIndex];
-  const macd = macdValues[lastIndex];
-  const ao = aoValues[lastIndex];
+  const maValue     = maValues[lastIndex];
+  const stoch       = stochValues[lastIndex];
+  const macd        = macdValues[lastIndex];
+  const ao          = aoValues[lastIndex];
 
-  if (isNaN(maValue) || isNaN(rsi) || isNaN(macd.histogram) || isNaN(ao)) {
+  if (isNaN(maValue) || isNaN(stoch.k) || isNaN(macd.histogram) || isNaN(ao)) {
     return null;
   }
 
-  // MA Position
-  const maPosition = latestClose > maValue ? "above" : latestClose < maValue ? "below" : "on";
+  // ── MA position ──────────────────────────────────────────────────────────
+  const maPosition =
+    latestClose > maValue ? "above" :
+    latestClose < maValue ? "below" : "on";
 
-  // Indicator Signals
-  const rsiSignal = rsi < 40 ? "BUY" : rsi > 60 ? "SELL" : "NEUTRAL";
-  const macdSignal = macd.macdLine > macd.signalLine ? "BUY" : macd.macdLine < macd.signalLine ? "SELL" : "NEUTRAL";
-  const aoSignal = ao > 0 ? "BUY" : ao < 0 ? "SELL" : "NEUTRAL";
-  const maSignal = maPosition === "below" ? "BUY" : maPosition === "above" ? "SELL" : "NEUTRAL";
+  // ── Individual indicator signals ─────────────────────────────────────────
+  // STOCH: oversold (<20) = BUY, overbought (>80) = SELL
+  const stochSignal = stoch.k < 20 ? "BUY" : stoch.k > 80 ? "SELL" : "NEUTRAL";
+  const macdSignal  = macd.macdLine > macd.signalLine ? "BUY"
+                    : macd.macdLine < macd.signalLine ? "SELL" : "NEUTRAL";
+  const aoSignal    = ao > 0 ? "BUY" : ao < 0 ? "SELL" : "NEUTRAL";
 
-  // Count Alignments
-  const buyCount = [rsiSignal, macdSignal, aoSignal, maSignal].filter(s => s === "BUY").length;
-  const sellCount = [rsiSignal, macdSignal, aoSignal, maSignal].filter(s => s === "SELL").length;
+  // Price vs MA: BUY when price is ABOVE MA, SELL when price is BELOW MA
+  const maSignal    = maPosition === "above" ? "BUY"
+                    : maPosition === "below"  ? "SELL" : "NEUTRAL";
+
+  // ── Confluence ──────────────────────────────────────────────────────────
+  const signals   = [stochSignal, macdSignal, aoSignal, maSignal];
+  const buyCount  = signals.filter(s => s === "BUY").length;
+  const sellCount = signals.filter(s => s === "SELL").length;
 
   let direction: SignalDirection = "WAIT";
   let confluenceScore = 0;
 
   if (buyCount > sellCount && buyCount >= 2) {
-    direction = "BUY";
+    direction      = "BUY";
     confluenceScore = buyCount;
   } else if (sellCount > buyCount && sellCount >= 2) {
-    direction = "SELL";
+    direction      = "SELL";
     confluenceScore = sellCount;
   } else {
     confluenceScore = Math.max(buyCount, sellCount);
@@ -65,10 +74,11 @@ export function analyzeSignal(candles: Candle[]): AnalysisResult | null {
     direction,
     confluenceScore,
     isValid,
-    rsiValue: rsi,
-    macdValue: macd.histogram,
-    aoValue: ao,
+    stochValue:  stoch.k,
+    stochDValue: stoch.d,
+    macdValue:   macd.histogram,
+    aoValue:     ao,
     maPosition,
-    price: latestClose
+    price: latestClose,
   };
 }
