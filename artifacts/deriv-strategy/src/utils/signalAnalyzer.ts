@@ -40,8 +40,11 @@ export function analyzeSignal(candles: Candle[]): AnalysisResult | null {
     latestClose < maValue ? "below" : "on";
 
   // ── Individual indicator signals ─────────────────────────────────────────
-  // STOCH: oversold (<20) = BUY, overbought (>80) = SELL
-  const stochSignal = stoch.k < 20 ? "BUY" : stoch.k > 80 ? "SELL" : "NEUTRAL";
+  // STOCH BUY:  %K > %D (main above signal) AND %K > 20
+  // STOCH SELL: %K < %D (main below signal) AND %K < 80
+  const stochSignal =
+    stoch.k > stoch.d && stoch.k > 20 ? "BUY"  :
+    stoch.k < stoch.d && stoch.k < 80 ? "SELL" : "NEUTRAL";
   const macdSignal  = macd.macdLine > macd.signalLine ? "BUY"
                     : macd.macdLine < macd.signalLine ? "SELL" : "NEUTRAL";
   const aoSignal    = ao > 0 ? "BUY" : ao < 0 ? "SELL" : "NEUTRAL";

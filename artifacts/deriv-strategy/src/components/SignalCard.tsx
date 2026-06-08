@@ -23,7 +23,7 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
     );
   }
 
-  const { direction, confluenceScore, isValid, stochValue, macdValue, aoValue, maPosition, price } = analysis;
+  const { direction, confluenceScore, isValid, stochValue, stochDValue, macdValue, aoValue, maPosition, price } = analysis;
 
   const directionColor =
     direction === "BUY"  ? "text-primary bg-primary/10 border-primary shadow-[0_0_20px_rgba(0,255,128,0.2)]" :
@@ -34,9 +34,10 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
     ? <Check className="text-primary" size={14} />
     : <X className="text-destructive" size={14} />;
 
-  // STOCH: oversold (<20) confirms BUY, overbought (>80) confirms SELL
-  const stochOk = direction === "BUY"  ? stochValue < 20
-                : direction === "SELL" ? stochValue > 80
+  // STOCH BUY:  %K > %D AND %K > 20
+  // STOCH SELL: %K < %D AND %K < 80
+  const stochOk = direction === "BUY"  ? stochValue > stochDValue && stochValue > 20
+                : direction === "SELL" ? stochValue < stochDValue && stochValue < 80
                 : false;
   const macdOk  = direction === "BUY"  ? macdValue > 0  : direction === "SELL" ? macdValue < 0  : false;
   const aoOk    = direction === "BUY"  ? aoValue > 0    : direction === "SELL" ? aoValue < 0    : false;
@@ -45,11 +46,13 @@ export function SignalCard({ analysis, instrument, compact = false }: SignalCard
                 : direction === "SELL" ? maPosition === "below"
                 : false;
 
+  const stochLabel = `%K ${stochValue.toFixed(1)} / %D ${stochDValue.toFixed(1)}`;
+
   const indicators = [
-    { label: "STOCH %K",    value: stochValue.toFixed(2),  ok: stochOk },
-    { label: "MACD",        value: macdValue.toFixed(4),   ok: macdOk  },
-    { label: "AO",          value: aoValue.toFixed(4),     ok: aoOk    },
-    { label: "PRICE vs MA", value: maPosition.toUpperCase(), ok: maOk  },
+    { label: "STOCH",       value: stochLabel,               ok: stochOk },
+    { label: "MACD",        value: macdValue.toFixed(4),     ok: macdOk  },
+    { label: "AO",          value: aoValue.toFixed(4),       ok: aoOk    },
+    { label: "PRICE vs MA", value: maPosition.toUpperCase(), ok: maOk    },
   ];
 
   /* ── Compact (mobile inline) ── */
