@@ -105,37 +105,27 @@ class DerivManager {
   private subscribeSymbol(symbol: string) {
     this.subscribePending = true;
 
-    const histId  = nextReqId();
-    const subId   = nextReqId();
-    this.reqIdToSymbol.set(histId, symbol);
-    this.reqIdToSymbol.set(subId,  symbol);
+    // Single request: 150 candles of history + live subscription.
+    // Using one request avoids the race where the subscribe's 1-candle response
+    // arrives before the separate history response, which would cause the frontend
+    // to reject all older history candles via the epoch-ordering guard.
+    const reqId = nextReqId();
+    this.reqIdToSymbol.set(reqId, symbol);
 
-    // Forget any existing candle subscription before subscribing to a new one
     this.send({ forget_all: "candles" });
 
-    // Fetch 150-candle history (no subscription)
     this.send({
       ticks_history: symbol,
+      subscribe: 1,
       count: 150,
       end: "latest",
       granularity: 900,
       style: "candles",
-      req_id: histId,
-    });
-
-    // Live subscription (returns 1 recent candle + starts OHLC stream)
-    this.send({
-      ticks_history: symbol,
-      subscribe: 1,
-      count: 1,
-      end: "latest",
-      granularity: 900,
-      style: "candles",
       adjust_start_time: 1,
-      req_id: subId,
+      req_id: reqId,
     });
 
-    logger.info({ symbol, histId, subId }, "DerivManager: subscribing");
+    logger.info({ symbol, reqId }, "DerivManager: subscribing");
   }
 
   private handleMessage(raw: string) {

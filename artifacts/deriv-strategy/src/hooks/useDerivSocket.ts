@@ -85,9 +85,14 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
         const last = newArr[newArr.length - 1];
 
         if (!isNew) {
-          // History candle — skip if already present or out of order
-          if (last && candle.epoch <= last.epoch) return prev;
-          newArr.push(candle);
+          // History candle — deduplicate and insert in chronological order.
+          // Do NOT reject based on epoch vs last; the 150-candle history batch
+          // can arrive after a 1-candle subscribe response, so older candles
+          // must still be accepted and spliced into the correct position.
+          if (newArr.some(c => c.epoch === candle.epoch)) return prev;
+          let i = newArr.length;
+          while (i > 0 && newArr[i - 1].epoch > candle.epoch) i--;
+          newArr.splice(i, 0, candle);
           return newArr;
         }
 
