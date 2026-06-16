@@ -16,6 +16,13 @@ export const signalsTable = pgTable("signals", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, createdAt: true });
+const numericString = z.union([z.string(), z.number()]).transform(v => String(v));
+
+export const insertSignalSchema = createInsertSchema(signalsTable, {
+  stochValue: numericString,
+  macdValue:  numericString,
+  aoValue:    numericString,
+  price:      numericString,
+}).omit({ id: true, createdAt: true });
 export type InsertSignal = z.infer<typeof insertSignalSchema>;
 export type Signal = typeof signalsTable.$inferSelect;

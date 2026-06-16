@@ -96,7 +96,7 @@ export default function History() {
                         {signal.direction}
                       </Badge>
                     </TableCell>
-                    <TableCell className="hidden sm:table-cell py-2">{signal.price.toFixed(4)}</TableCell>
+                    <TableCell className="hidden sm:table-cell py-2">{Number(signal.price).toFixed(4)}</TableCell>
                     <TableCell className="py-2">{signal.confluenceScore}/4</TableCell>
                     <TableCell className="text-right py-2">
                       {signal.isValid ? (
