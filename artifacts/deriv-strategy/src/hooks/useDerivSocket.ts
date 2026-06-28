@@ -20,9 +20,12 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
   const symbolRef = useRef(symbol);
   const lastSavedEpochRef = useRef<number | null>(null);
 
-  // Generation counter — incremented on every connect() call.
-  // Each onmessage closure captures its own gen; if genRef.current has moved
-  // on, the message belongs to a stale (closed) connection and is discarded.
+  // Canonical source of truth for candles — updated synchronously in the
+  // event handler so analysis never reads stale state via closure.
+  const candlesRef = useRef<Candle[]>([]);
+
+  // Generation counter — incremented on every connect() call so that
+  // messages from a closed connection are silently discarded.
   const genRef = useRef(0);
 
   useEffect(() => { symbolRef.current = symbol; }, [symbol]);
@@ -47,11 +50,12 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       esRef.current = null;
     }
 
-    // Bump generation — all closures from previous connections will see a
-    // different gen and will bail out immediately.
+    // Bump generation — all closures from previous connections will discard
+    // their events immediately.
     const gen = ++genRef.current;
 
     setStatus("Connecting");
+    candlesRef.current = [];
     setCandles([]);
     lastSavedEpochRef.current = null;
 
@@ -64,7 +68,6 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
     };
 
     es.onmessage = (event) => {
-      // Discard messages from stale connections
       if (genRef.current !== gen) return;
 
       let parsed: { candle: Candle; isNew: boolean };
@@ -76,68 +79,72 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
 
       const { candle, isNew } = parsed;
 
-      setCandles(prev => {
-        // Double-check gen inside the state updater too — prevents a rare
-        // race where the updater is queued just before genRef bumps.
-        if (genRef.current !== gen) return prev;
+      if (!isNew) {
+        // History candle — deduplicate and insert in chronological order.
+        // Do NOT reject based on epoch vs last; the 150-candle history batch
+        // can arrive after a 1-candle subscribe response, so older candles
+        // must still be accepted and spliced into the correct position.
+        const cur = candlesRef.current;
+        if (cur.some(c => c.epoch === candle.epoch)) return;
+        const next = [...cur];
+        let i = next.length;
+        while (i > 0 && next[i - 1].epoch > candle.epoch) i--;
+        next.splice(i, 0, candle);
+        candlesRef.current = next;
+        setCandles(next);
+        return;
+      }
 
-        const newArr = [...prev];
-        const last = newArr[newArr.length - 1];
+      // ── Live candle update ─────────────────────────────────────────────
+      // All mutation logic lives here — never inside a state updater, so
+      // React StrictMode double-invocation cannot cause double-saves or drops.
+      const prev = candlesRef.current;
+      const last = prev[prev.length - 1];
+      const next = [...prev];
 
-        if (!isNew) {
-          // History candle — deduplicate and insert in chronological order.
-          // Do NOT reject based on epoch vs last; the 150-candle history batch
-          // can arrive after a 1-candle subscribe response, so older candles
-          // must still be accepted and spliced into the correct position.
-          if (newArr.some(c => c.epoch === candle.epoch)) return prev;
-          let i = newArr.length;
-          while (i > 0 && newArr[i - 1].epoch > candle.epoch) i--;
-          newArr.splice(i, 0, candle);
-          return newArr;
-        }
-
-        // Live update
-        if (last && candle.epoch === last.epoch) {
-          newArr[newArr.length - 1] = candle;
-        } else if (!last || candle.epoch > last.epoch) {
-          // A new candle opened — analyse the just-closed one
-          if (last) {
-            const analysis = analyzeSignal(newArr);
-            if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
-              lastSavedEpochRef.current = last.epoch;
-              createSignalRef.current.mutate({
-                data: {
-                  symbol: symbolRef.current,
-                  direction: analysis.direction,
-                  confluenceScore: analysis.confluenceScore,
-                  isValid: analysis.isValid,
-                  stochValue: analysis.stochValue,
-                  macdValue: analysis.macdValue,
-                  aoValue: analysis.aoValue,
-                  maPosition: analysis.maPosition,
-                  price: analysis.price,
-                },
-              }, {
-                onSuccess: () => {
-                  toastRef.current({
-                    title: `Signal Saved: ${symbolRef.current}`,
-                    description: `${analysis.direction} — ${analysis.confluenceScore}/4 confluence`,
-                  });
-                },
-              });
-            }
+      if (last && candle.epoch === last.epoch) {
+        // Tick update for the current open candle — just refresh OHLC
+        next[next.length - 1] = candle;
+      } else if (!last || candle.epoch > last.epoch) {
+        // A new candle just opened → the previous candle has closed.
+        // Analyse the just-closed candle array and save if valid.
+        if (last) {
+          const analysis = analyzeSignal(next); // next still ends with `last`
+          if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
+            lastSavedEpochRef.current = last.epoch;
+            createSignalRef.current.mutate({
+              data: {
+                symbol: symbolRef.current,
+                direction: analysis.direction,
+                confluenceScore: analysis.confluenceScore,
+                isValid: analysis.isValid,
+                stochValue: analysis.stochValue,
+                macdValue: analysis.macdValue,
+                aoValue: analysis.aoValue,
+                maPosition: analysis.maPosition,
+                price: analysis.price,
+              },
+            }, {
+              onSuccess: () => {
+                toastRef.current({
+                  title: `Signal Saved: ${symbolRef.current}`,
+                  description: `${analysis.direction} — ${analysis.confluenceScore}/4 confluence`,
+                });
+              },
+            });
           }
-          newArr.push(candle);
-          if (newArr.length > 250) newArr.shift();
         }
-        return newArr;
-      });
+        next.push(candle);
+        if (next.length > 250) next.shift();
+      }
+
+      candlesRef.current = next;
+      setCandles(next);
     };
 
     // Named error events forwarded from the backend (Deriv API errors)
     es.addEventListener("error", (event: MessageEvent) => {
       if (genRef.current !== gen) return;
-      // This is a named SSE "error" event (not a connection error)
       try {
         const { message } = JSON.parse(event.data);
         console.warn("Deriv API error:", message);
@@ -164,7 +171,6 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
         esRef.current.close();
         esRef.current = null;
       }
-      // Invalidate all pending closures
       genRef.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
