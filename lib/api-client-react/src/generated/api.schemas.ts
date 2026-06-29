@@ -34,6 +34,8 @@ export interface Signal {
   /** above or below MA */
   maPosition: string;
   price: number;
+  /** Trade outcome - win or loss */
+  outcome?: string | null;
   createdAt: string;
 }
 
@@ -49,11 +51,18 @@ export interface SignalInput {
   price: number;
 }
 
+export interface SignalUpdate {
+  /** win or loss */
+  outcome?: string | null;
+}
+
 export interface SignalStats {
   totalSignals: number;
   buySignals: number;
   sellSignals: number;
   validSignals: number;
+  winCount: number;
+  lossCount: number;
   recentSymbols: string[];
 }
 

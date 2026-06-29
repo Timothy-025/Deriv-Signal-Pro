@@ -49,6 +49,7 @@ export const ListSignalsResponseItem = zod.object({
   "aoValue": zod.number(),
   "maPosition": zod.string().describe('above or below MA'),
   "price": zod.number(),
+  "outcome": zod.string().nullish().describe('Trade outcome - win or loss'),
   "createdAt": zod.coerce.date()
 })
 export const ListSignalsResponse = zod.array(ListSignalsResponseItem)
@@ -78,7 +79,36 @@ export const GetSignalStatsResponse = zod.object({
   "buySignals": zod.number(),
   "sellSignals": zod.number(),
   "validSignals": zod.number(),
+  "winCount": zod.number(),
+  "lossCount": zod.number(),
   "recentSymbols": zod.array(zod.string())
+})
+
+
+/**
+ * @summary Update signal outcome (win/loss)
+ */
+export const UpdateSignalParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const UpdateSignalBody = zod.object({
+  "outcome": zod.string().nullish().describe('win or loss')
+})
+
+export const UpdateSignalResponse = zod.object({
+  "id": zod.number(),
+  "symbol": zod.string(),
+  "direction": zod.string().describe('BUY, SELL, or WAIT'),
+  "confluenceScore": zod.number().describe('Number of aligned indicators (0-4)'),
+  "isValid": zod.boolean().optional().describe('True if confluenceScore >= 3'),
+  "stochValue": zod.number().describe('Stochastic slow %K value at signal time'),
+  "macdValue": zod.number(),
+  "aoValue": zod.number(),
+  "maPosition": zod.string().describe('above or below MA'),
+  "price": zod.number(),
+  "outcome": zod.string().nullish().describe('Trade outcome - win or loss'),
+  "createdAt": zod.coerce.date()
 })
 
 

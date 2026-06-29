@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { db, signalsTable } from "@workspace/db";
-import { insertSignalSchema } from "@workspace/db";
+import { insertSignalSchema, updateSignalSchema } from "@workspace/db";
 import { desc, eq, count, and, sql } from "drizzle-orm";
 
 const router = Router();
@@ -45,14 +45,14 @@ router.get("/signals/stats", async (req, res) => {
     const [totals] = await db
       .select({
         totalSignals: count(),
-        buySignals: count(sql`CASE WHEN direction = 'BUY' THEN 1 END`),
-        sellSignals: count(sql`CASE WHEN direction = 'SELL' THEN 1 END`),
-        validSignals: count(sql`CASE WHEN is_valid = true THEN 1 END`),
+        buySignals:   count(sql`CASE WHEN direction = 'BUY'  THEN 1 END`),
+        sellSignals:  count(sql`CASE WHEN direction = 'SELL' THEN 1 END`),
+        validSignals: count(sql`CASE WHEN is_valid = true    THEN 1 END`),
+        winCount:     count(sql`CASE WHEN outcome = 'win'    THEN 1 END`),
+        lossCount:    count(sql`CASE WHEN outcome = 'loss'   THEN 1 END`),
       })
       .from(signalsTable);
 
-    // PostgreSQL rejects ORDER BY on a column not in the SELECT list with DISTINCT.
-    // Use a subquery pattern: grab the latest row per symbol via a window function instead.
     const recentRows = await db
       .select({ symbol: signalsTable.symbol })
       .from(signalsTable)
@@ -70,14 +70,48 @@ router.get("/signals/stats", async (req, res) => {
 
     res.json({
       totalSignals: Number(totals.totalSignals),
-      buySignals: Number(totals.buySignals),
-      sellSignals: Number(totals.sellSignals),
+      buySignals:   Number(totals.buySignals),
+      sellSignals:  Number(totals.sellSignals),
       validSignals: Number(totals.validSignals),
-      recentSymbols: recentRows.map((r) => r.symbol),
+      winCount:     Number(totals.winCount),
+      lossCount:    Number(totals.lossCount),
+      recentSymbols: recentRows.map(r => r.symbol),
     });
   } catch (err) {
     req.log.error({ err }, "Failed to get signal stats");
     res.status(500).json({ error: "Failed to get signal stats" });
+  }
+});
+
+router.patch("/signals/:id", async (req, res) => {
+  try {
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id)) {
+      res.status(400).json({ error: "Invalid id" });
+      return;
+    }
+
+    const parsed = updateSignalSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid update data" });
+      return;
+    }
+
+    const [updated] = await db
+      .update(signalsTable)
+      .set(parsed.data)
+      .where(eq(signalsTable.id, id))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: "Signal not found" });
+      return;
+    }
+
+    res.json(updated);
+  } catch (err) {
+    req.log.error({ err }, "Failed to update signal");
+    res.status(500).json({ error: "Failed to update signal" });
   }
 });
 

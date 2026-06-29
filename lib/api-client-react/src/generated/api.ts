@@ -25,7 +25,8 @@ import type {
   ListSignalsParams,
   Signal,
   SignalInput,
-  SignalStats
+  SignalStats,
+  SignalUpdate
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -426,4 +427,76 @@ export function useGetSignalStats<TData = Awaited<ReturnType<typeof getSignalSta
 
 
 
+
+export const getUpdateSignalUrl = (id: number,) => {
+
+
+
+
+  return `/api/signals/${id}`
+}
+
+/**
+ * @summary Update signal outcome (win/loss)
+ */
+export const updateSignal = async (id: number,
+    signalUpdate: SignalUpdate, options?: RequestInit): Promise<Signal> => {
+
+  return customFetch<Signal>(getUpdateSignalUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      signalUpdate,)
+  }
+);}
+
+
+
+
+export const getUpdateSignalMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateSignal>>, TError,{id: number;data: BodyType<SignalUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateSignal>>, TError,{id: number;data: BodyType<SignalUpdate>}, TContext> => {
+
+const mutationKey = ['updateSignal'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateSignal>>, {id: number;data: BodyType<SignalUpdate>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  updateSignal(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateSignalMutationResult = NonNullable<Awaited<ReturnType<typeof updateSignal>>>
+    export type UpdateSignalMutationBody = BodyType<SignalUpdate>
+    export type UpdateSignalMutationError = ErrorType<void>
+
+    /**
+ * @summary Update signal outcome (win/loss)
+ */
+export const useUpdateSignal = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateSignal>>, TError,{id: number;data: BodyType<SignalUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateSignal>>,
+        TError,
+        {id: number;data: BodyType<SignalUpdate>},
+        TContext
+      > => {
+      return useMutation(getUpdateSignalMutationOptions(options));
+    }
 

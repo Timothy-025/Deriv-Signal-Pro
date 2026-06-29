@@ -1,5 +1,5 @@
 import { pgTable, serial, text, integer, boolean, numeric, timestamp } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
+import { createInsertSchema, createUpdateSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
 export const signalsTable = pgTable("signals", {
@@ -13,6 +13,7 @@ export const signalsTable = pgTable("signals", {
   aoValue: numeric("ao_value", { precision: 10, scale: 6 }).notNull(),
   maPosition: text("ma_position").notNull(), // above | below
   price: numeric("price", { precision: 18, scale: 6 }).notNull(),
+  outcome: text("outcome"),                  // win | loss | null
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -24,5 +25,9 @@ export const insertSignalSchema = createInsertSchema(signalsTable, {
   aoValue:    numericString,
   price:      numericString,
 }).omit({ id: true, createdAt: true });
+
+export const updateSignalSchema = createUpdateSchema(signalsTable).pick({ outcome: true });
+
 export type InsertSignal = z.infer<typeof insertSignalSchema>;
+export type UpdateSignal = z.infer<typeof updateSignalSchema>;
 export type Signal = typeof signalsTable.$inferSelect;

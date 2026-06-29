@@ -11,5 +11,7 @@ export interface SignalStats {
   buySignals: number;
   sellSignals: number;
   validSignals: number;
+  winCount: number;
+  lossCount: number;
   recentSymbols: string[];
 }

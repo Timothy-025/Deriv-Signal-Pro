@@ -101,6 +101,33 @@ paths:
               schema:
                 $ref: "#/components/schemas/SignalStats"
 
+  /signals/{id}:
+    patch:
+      operationId: updateSignal
+      tags: [signals]
+      summary: Update signal outcome (win/loss)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignalUpdate"
+      responses:
+        "200":
+          description: Signal updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Signal"
+        "404":
+          description: Signal not found
+
 components:
   schemas:
     HealthStatus:
@@ -154,6 +181,10 @@ components:
           description: above or below MA
         price:
           type: number
+        outcome:
+          type: string
+          nullable: true
+          description: Trade outcome - win or loss
         createdAt:
           type: string
           format: date-time
@@ -181,9 +212,17 @@ components:
         price:
           type: number
 
+    SignalUpdate:
+      type: object
+      properties:
+        outcome:
+          type: string
+          nullable: true
+          description: win or loss
+
     SignalStats:
       type: object
-      required: [totalSignals, buySignals, sellSignals, validSignals, recentSymbols]
+      required: [totalSignals, buySignals, sellSignals, validSignals, winCount, lossCount, recentSymbols]
       properties:
         totalSignals:
           type: integer
@@ -192,6 +231,10 @@ components:
         sellSignals:
           type: integer
         validSignals:
+          type: integer
+        winCount:
+          type: integer
+        lossCount:
           type: integer
         recentSymbols:
           type: array

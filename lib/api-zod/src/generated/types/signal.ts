@@ -22,5 +22,7 @@ export interface Signal {
   /** above or below MA */
   maPosition: string;
   price: number;
+  /** Trade outcome - win or loss */
+  outcome?: string | null;
   createdAt: Date;
 }

@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
 import { createChart, ColorType, CrosshairMode, IChartApi, ISeriesApi } from "lightweight-charts";
 import { Candle } from "../utils/indicators";
+import { SignalMarker } from "../hooks/useDerivSocket";
 
 interface MainChartProps {
   candles: Candle[];
   maValues: number[];
+  markers?: SignalMarker[];
 }
 
 const COLORS = {
@@ -15,9 +17,11 @@ const COLORS = {
   up: "#22c55e",
   down: "#ef4444",
   ma: "#38bdf8",
+  buyMarker:  "#22c55e",
+  sellMarker: "#ef4444",
 };
 
-export function MainChart({ candles, maValues }: MainChartProps) {
+export function MainChart({ candles, maValues, markers = [] }: MainChartProps) {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -36,16 +40,9 @@ export function MainChart({ candles, maValues }: MainChartProps) {
         vertLines: { color: COLORS.grid },
         horzLines: { color: COLORS.grid },
       },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-      },
-      rightPriceScale: {
-        borderColor: COLORS.border,
-      },
-      timeScale: {
-        borderColor: COLORS.border,
-        timeVisible: true,
-      },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: COLORS.border },
+      timeScale: { borderColor: COLORS.border, timeVisible: true },
       autoSize: true,
     });
 
@@ -67,11 +64,10 @@ export function MainChart({ candles, maValues }: MainChartProps) {
     candleSeriesRef.current = candleSeries;
     maSeriesRef.current = maSeries;
 
-    return () => {
-      chart.remove();
-    };
+    return () => { chart.remove(); };
   }, []);
 
+  // Update candles + MA data
   useEffect(() => {
     if (!candleSeriesRef.current || !maSeriesRef.current) return;
 
@@ -83,28 +79,36 @@ export function MainChart({ candles, maValues }: MainChartProps) {
       const c = candles[i];
       if (seenEpochs.has(c.epoch)) continue;
       seenEpochs.add(c.epoch);
-
-      candleData.push({
-        time: c.epoch,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      });
-
+      candleData.push({ time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close });
       if (i < maValues.length && !isNaN(maValues[i])) {
         maData.push({ time: c.epoch, value: maValues[i] });
       }
     }
 
-    // Safety sort — lightweight-charts throws if data is not strictly ascending.
-    // This guards against any residual race conditions during instrument switches.
     candleData.sort((a, b) => a.time - b.time);
     maData.sort((a, b) => a.time - b.time);
 
     candleSeriesRef.current.setData(candleData as any);
     maSeriesRef.current.setData(maData as any);
   }, [candles, maValues]);
+
+  // Update signal markers independently so they don't re-trigger a full data reload
+  useEffect(() => {
+    if (!candleSeriesRef.current) return;
+
+    const markerData = markers
+      .map(m => ({
+        time: m.epoch as any,
+        position: m.direction === "BUY" ? "belowBar" : "aboveBar",
+        color: m.direction === "BUY" ? COLORS.buyMarker : COLORS.sellMarker,
+        shape: m.direction === "BUY" ? "arrowUp" : "arrowDown",
+        text: m.direction,
+        size: 1,
+      }))
+      .sort((a, b) => a.time - b.time);
+
+    candleSeriesRef.current.setMarkers(markerData as any);
+  }, [markers]);
 
   return (
     <div className="w-full h-full relative">

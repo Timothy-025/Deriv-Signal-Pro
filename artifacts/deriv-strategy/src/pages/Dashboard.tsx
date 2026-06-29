@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useListInstruments } from "@workspace/api-client-react";
 import { useDerivSocket } from "../hooks/useDerivSocket";
 import { analyzeSignal } from "../utils/signalAnalyzer";
@@ -9,16 +9,39 @@ import { SignalCard } from "../components/SignalCard";
 import { MobileSignalBar } from "../components/MobileSignalBar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Bell, BellOff } from "lucide-react";
 import { useIsMobile } from "../hooks/use-mobile";
+import { playSignalAlert, requestNotificationPermission, sendSignalNotification } from "../utils/alertUtils";
 
 export default function Dashboard() {
   const { data: instruments } = useListInstruments({ query: { queryKey: ["/api/instruments"] } });
   const [symbol, setSymbol] = useState("R_100");
-  const { candles, status, setSymbol: setActiveSymbol } = useDerivSocket(symbol);
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
+
+  // Keep a ref so the stable onValidSignal callback always sees the latest value
+  const alertsEnabledRef = useRef(alertsEnabled);
+  useEffect(() => { alertsEnabledRef.current = alertsEnabled; }, [alertsEnabled]);
+
+  const handleValidSignal = useCallback((direction: "BUY" | "SELL", sym: string) => {
+    if (!alertsEnabledRef.current) return;
+    playSignalAlert(direction);
+    sendSignalNotification(direction, sym);
+  }, []);
+
+  const { candles, status, setSymbol: setActiveSymbol, signalMarkers } = useDerivSocket(symbol, {
+    onValidSignal: handleValidSignal,
+  });
 
   const handleSymbolChange = (newSymbol: string) => {
     setSymbol(newSymbol);
     setActiveSymbol(newSymbol);
+  };
+
+  const handleAlertsToggle = async () => {
+    const next = !alertsEnabled;
+    if (next) await requestNotificationPermission();
+    setAlertsEnabled(next);
   };
 
   const maValues    = useMemo(() => calcMA(candles),    [candles]);
@@ -68,15 +91,34 @@ export default function Dashboard() {
           </SelectContent>
         </Select>
 
-        <div className="flex items-center gap-1.5 font-mono text-xs shrink-0">
-          <span className="hidden sm:inline text-muted-foreground">STATUS</span>
-          <Badge variant="outline" className={`text-[10px] md:text-xs px-1.5 py-0
-            ${status === "Live"         ? "text-primary border-primary bg-primary/10"           : ""}
-            ${status === "Connecting"   ? "text-yellow-400 border-yellow-400 bg-yellow-400/10"  : ""}
-            ${status === "Disconnected" ? "text-destructive border-destructive bg-destructive/10" : ""}
-          `}>
-            {status}
-          </Badge>
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Alert toggle */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleAlertsToggle}
+            className={`h-8 px-2 font-mono text-xs border ${
+              alertsEnabled
+                ? "border-primary text-primary bg-primary/10 hover:bg-primary/20"
+                : "border-border text-muted-foreground hover:text-foreground"
+            }`}
+            title={alertsEnabled ? "Alerts ON — click to disable" : "Alerts OFF — click to enable"}
+          >
+            {alertsEnabled ? <Bell size={14} /> : <BellOff size={14} />}
+            <span className="hidden sm:inline ml-1">{alertsEnabled ? "ALERTS ON" : "ALERTS"}</span>
+          </Button>
+
+          {/* Connection status */}
+          <div className="flex items-center gap-1.5 font-mono text-xs">
+            <span className="hidden sm:inline text-muted-foreground">STATUS</span>
+            <Badge variant="outline" className={`text-[10px] md:text-xs px-1.5 py-0
+              ${status === "Live"         ? "text-primary border-primary bg-primary/10"            : ""}
+              ${status === "Connecting"   ? "text-yellow-400 border-yellow-400 bg-yellow-400/10"   : ""}
+              ${status === "Disconnected" ? "text-destructive border-destructive bg-destructive/10" : ""}
+            `}>
+              {status}
+            </Badge>
+          </div>
         </div>
       </header>
 
@@ -91,7 +133,7 @@ export default function Dashboard() {
           <div className="flex flex-col gap-3 p-3">
             <div className="rounded-lg border border-border bg-card overflow-hidden relative shadow-md" style={{ height: 260 }}>
               {candles.length > 0 ? (
-                <MainChart candles={candles} maValues={maValues} />
+                <MainChart candles={candles} maValues={maValues} markers={signalMarkers} />
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center text-muted-foreground font-mono text-sm">
                   WAITING FOR TICK DATA...
@@ -125,7 +167,7 @@ export default function Dashboard() {
             <div className="col-span-3 flex flex-col gap-4 min-h-0">
               <div className="flex-[2] rounded-lg border border-border bg-card overflow-hidden relative shadow-md min-h-0">
                 {candles.length > 0 ? (
-                  <MainChart candles={candles} maValues={maValues} />
+                  <MainChart candles={candles} maValues={maValues} markers={signalMarkers} />
                 ) : (
                   <div className="absolute inset-0 flex items-center justify-center text-muted-foreground font-mono text-sm">
                     WAITING FOR TICK DATA...

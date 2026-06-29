@@ -12,3 +12,4 @@ export * from './listSignalsParams';
 export * from './signal';
 export * from './signalInput';
 export * from './signalStats';
+export * from './signalUpdate';

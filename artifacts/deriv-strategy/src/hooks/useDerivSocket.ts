@@ -5,15 +5,24 @@ import { analyzeSignal } from "../utils/signalAnalyzer";
 import { useToast } from "@/hooks/use-toast";
 
 export type ConnectionStatus = "Connecting" | "Live" | "Disconnected";
+export type SignalMarker = { epoch: number; direction: "BUY" | "SELL" };
 
 function getStreamUrl(symbol: string): string {
   return `/api/stream/${encodeURIComponent(symbol)}`;
 }
 
-export function useDerivSocket(initialSymbol: string = "R_100") {
+interface UseDerivSocketOptions {
+  onValidSignal?: (direction: "BUY" | "SELL", symbol: string) => void;
+}
+
+export function useDerivSocket(
+  initialSymbol: string = "R_100",
+  options: UseDerivSocketOptions = {},
+) {
   const [symbol, setSymbol] = useState(initialSymbol);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [status, setStatus] = useState<ConnectionStatus>("Disconnected");
+  const [signalMarkers, setSignalMarkers] = useState<SignalMarker[]>([]);
 
   const esRef = useRef<EventSource | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -28,6 +37,11 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
   // messages from a closed connection are silently discarded.
   const genRef = useRef(0);
 
+  // Keep a fresh ref to the callback so the stable connect() closure always
+  // calls the latest version without needing to re-create the EventSource.
+  const onValidSignalRef = useRef(options.onValidSignal);
+  useEffect(() => { onValidSignalRef.current = options.onValidSignal; }, [options.onValidSignal]);
+
   useEffect(() => { symbolRef.current = symbol; }, [symbol]);
 
   const createSignalMutation = useCreateSignal();
@@ -39,24 +53,21 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
   useEffect(() => { toastRef.current = toast; }, [toast]);
 
   const connect = useCallback((sym: string) => {
-    // Cancel any pending reconnect
     if (reconnectRef.current) {
       clearTimeout(reconnectRef.current);
       reconnectRef.current = null;
     }
-    // Close the existing EventSource
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
     }
 
-    // Bump generation — all closures from previous connections will discard
-    // their events immediately.
     const gen = ++genRef.current;
 
     setStatus("Connecting");
     candlesRef.current = [];
     setCandles([]);
+    setSignalMarkers([]);
     lastSavedEpochRef.current = null;
 
     const es = new EventSource(getStreamUrl(sym));
@@ -80,10 +91,6 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       const { candle, isNew } = parsed;
 
       if (!isNew) {
-        // History candle — deduplicate and insert in chronological order.
-        // Do NOT reject based on epoch vs last; the 150-candle history batch
-        // can arrive after a 1-candle subscribe response, so older candles
-        // must still be accepted and spliced into the correct position.
         const cur = candlesRef.current;
         if (cur.some(c => c.epoch === candle.epoch)) return;
         const next = [...cur];
@@ -96,22 +103,21 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       }
 
       // ── Live candle update ─────────────────────────────────────────────
-      // All mutation logic lives here — never inside a state updater, so
-      // React StrictMode double-invocation cannot cause double-saves or drops.
       const prev = candlesRef.current;
       const last = prev[prev.length - 1];
       const next = [...prev];
 
       if (last && candle.epoch === last.epoch) {
-        // Tick update for the current open candle — just refresh OHLC
         next[next.length - 1] = candle;
       } else if (!last || candle.epoch > last.epoch) {
-        // A new candle just opened → the previous candle has closed.
-        // Analyse the just-closed candle array and save if valid.
+        // New candle opened → previous candle just closed — analyse & save.
         if (last) {
-          const analysis = analyzeSignal(next); // next still ends with `last`
+          const analysis = analyzeSignal(next);
           if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
             lastSavedEpochRef.current = last.epoch;
+            const closedEpoch = last.epoch;
+            const dir = analysis.direction as "BUY" | "SELL";
+
             createSignalRef.current.mutate({
               data: {
                 symbol: symbolRef.current,
@@ -126,9 +132,13 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
               },
             }, {
               onSuccess: () => {
+                // Place marker on chart at the closed candle's timestamp
+                setSignalMarkers(prev => [...prev, { epoch: closedEpoch, direction: dir }]);
+                // Fire the alert callback (Dashboard decides whether to play sound / notify)
+                onValidSignalRef.current?.(dir, symbolRef.current);
                 toastRef.current({
                   title: `Signal Saved: ${symbolRef.current}`,
-                  description: `${analysis.direction} — ${analysis.confluenceScore}/4 confluence`,
+                  description: `${dir} — ${analysis.confluenceScore}/4 confluence`,
                 });
               },
             });
@@ -142,13 +152,12 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
       setCandles(next);
     };
 
-    // Named error events forwarded from the backend (Deriv API errors)
     es.addEventListener("error", (event: MessageEvent) => {
       if (genRef.current !== gen) return;
       try {
         const { message } = JSON.parse(event.data);
         console.warn("Deriv API error:", message);
-      } catch { /* ignore parse failures */ }
+      } catch { /* ignore */ }
     });
 
     es.onerror = () => {
@@ -162,25 +171,20 @@ export function useDerivSocket(initialSymbol: string = "R_100") {
     };
   }, []);
 
-  // Connect on mount
   useEffect(() => {
     connect(symbol);
     return () => {
       if (reconnectRef.current) clearTimeout(reconnectRef.current);
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
+      if (esRef.current) { esRef.current.close(); esRef.current = null; }
       genRef.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reconnect when symbol changes
   useEffect(() => {
     connect(symbol);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol]);
 
-  return { symbol, setSymbol, candles, status };
+  return { symbol, setSymbol, candles, status, signalMarkers };
 }
