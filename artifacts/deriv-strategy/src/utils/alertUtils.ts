@@ -1,30 +1,47 @@
-export function playSignalAlert(direction: "BUY" | "SELL"): void {
+// Module-level AudioContext — must be created (or resumed) inside a user gesture.
+// Call initAudioContext() from a click handler, then playSignalAlert() will work
+// even if called much later.
+let _audioCtx: AudioContext | null = null;
+
+export function initAudioContext(): void {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    if (!_audioCtx) {
+      _audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    }
+    // Resume in case the browser auto-suspended it
+    if (_audioCtx.state === "suspended") {
+      _audioCtx.resume();
+    }
+  } catch {
+    // AudioContext not available in this environment
+  }
+}
+
+export function playSignalAlert(direction: "BUY" | "SELL"): void {
+  const ctx = _audioCtx;
+  if (!ctx || ctx.state === "suspended") return;
+
+  try {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.type = "sine";
 
     if (direction === "BUY") {
-      // Rising tone: 330 Hz → 660 Hz
       osc.frequency.setValueAtTime(330, ctx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.18);
     } else {
-      // Falling tone: 660 Hz → 330 Hz
       osc.frequency.setValueAtTime(660, ctx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(330, ctx.currentTime + 0.18);
     }
 
     gain.gain.setValueAtTime(0.25, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-
     osc.start(ctx.currentTime);
     osc.stop(ctx.currentTime + 0.35);
   } catch {
-    // AudioContext not available — silently ignore
+    // Silently ignore playback errors
   }
 }
 
@@ -44,6 +61,6 @@ export function sendSignalNotification(direction: string, symbol: string): void 
       icon: "/favicon.ico",
     });
   } catch {
-    // Notifications not available in this context
+    // Not available in this context
   }
 }

@@ -21,11 +21,29 @@ const COLORS = {
   sellMarker: "#ef4444",
 };
 
+function buildMarkerData(markers: SignalMarker[]) {
+  return markers
+    .map(m => ({
+      time: m.epoch as any,
+      position: m.direction === "BUY" ? "belowBar" : "aboveBar",
+      color: m.direction === "BUY" ? COLORS.buyMarker : COLORS.sellMarker,
+      shape: m.direction === "BUY" ? "arrowUp" : "arrowDown",
+      text: m.direction,
+      size: 2,
+    }))
+    .sort((a, b) => (a.time as number) - (b.time as number));
+}
+
 export function MainChart({ candles, maValues, markers = [] }: MainChartProps) {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const maSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+
+  // Ref always points at the latest markers so the setData effect can re-apply them
+  // without markers being a dep (which would cause unnecessary full reloads).
+  const markersRef = useRef<SignalMarker[]>(markers);
+  useEffect(() => { markersRef.current = markers; }, [markers]);
 
   useEffect(() => {
     if (!chartContainerRef.current) return;
@@ -67,7 +85,9 @@ export function MainChart({ candles, maValues, markers = [] }: MainChartProps) {
     return () => { chart.remove(); };
   }, []);
 
-  // Update candles + MA data
+  // Update candles + MA — then immediately re-apply markers.
+  // setData() resets markers in lightweight-charts v4, so we must re-apply them
+  // after every setData call.
   useEffect(() => {
     if (!candleSeriesRef.current || !maSeriesRef.current) return;
 
@@ -90,24 +110,15 @@ export function MainChart({ candles, maValues, markers = [] }: MainChartProps) {
 
     candleSeriesRef.current.setData(candleData as any);
     maSeriesRef.current.setData(maData as any);
+
+    // Re-apply markers immediately after setData (setData wipes them)
+    candleSeriesRef.current.setMarkers(buildMarkerData(markersRef.current) as any);
   }, [candles, maValues]);
 
-  // Update signal markers independently so they don't re-trigger a full data reload
+  // Also update markers when they change independently (e.g., new signal fires)
   useEffect(() => {
     if (!candleSeriesRef.current) return;
-
-    const markerData = markers
-      .map(m => ({
-        time: m.epoch as any,
-        position: m.direction === "BUY" ? "belowBar" : "aboveBar",
-        color: m.direction === "BUY" ? COLORS.buyMarker : COLORS.sellMarker,
-        shape: m.direction === "BUY" ? "arrowUp" : "arrowDown",
-        text: m.direction,
-        size: 1,
-      }))
-      .sort((a, b) => a.time - b.time);
-
-    candleSeriesRef.current.setMarkers(markerData as any);
+    candleSeriesRef.current.setMarkers(buildMarkerData(markers) as any);
   }, [markers]);
 
   return (

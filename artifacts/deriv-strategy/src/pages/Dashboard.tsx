@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
-import { useListInstruments } from "@workspace/api-client-react";
+import { useListInstruments, useListSignals } from "@workspace/api-client-react";
 import { useDerivSocket } from "../hooks/useDerivSocket";
 import { analyzeSignal } from "../utils/signalAnalyzer";
 import { calcMA, calcStoch, calcMACD, calcAO } from "../utils/indicators";
@@ -12,14 +12,29 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Bell, BellOff } from "lucide-react";
 import { useIsMobile } from "../hooks/use-mobile";
-import { playSignalAlert, requestNotificationPermission, sendSignalNotification } from "../utils/alertUtils";
+import {
+  initAudioContext,
+  playSignalAlert,
+  requestNotificationPermission,
+  sendSignalNotification,
+} from "../utils/alertUtils";
+import type { SignalMarker } from "../hooks/useDerivSocket";
+
+// Given a signal's createdAt (ISO string), estimate the M15 candle epoch that
+// triggered it.  A signal fires when the NEXT candle opens, so createdAt ≈
+// closed-candle-close-time = closed-candle-epoch + 900 s.
+// Therefore: closedCandleEpoch = floor(createdAt_s / 900) * 900 - 900
+function signalToMarkerEpoch(createdAt: string): number {
+  const secs = Math.floor(new Date(createdAt).getTime() / 1000);
+  return Math.floor(secs / 900) * 900 - 900;
+}
 
 export default function Dashboard() {
   const { data: instruments } = useListInstruments({ query: { queryKey: ["/api/instruments"] } });
   const [symbol, setSymbol] = useState("R_100");
   const [alertsEnabled, setAlertsEnabled] = useState(false);
 
-  // Keep a ref so the stable onValidSignal callback always sees the latest value
+  // Keep a fresh ref so the stable onValidSignal callback always reads the latest flag
   const alertsEnabledRef = useRef(alertsEnabled);
   useEffect(() => { alertsEnabledRef.current = alertsEnabled; }, [alertsEnabled]);
 
@@ -33,6 +48,40 @@ export default function Dashboard() {
     onValidSignal: handleValidSignal,
   });
 
+  // Load recent signals from DB for the current symbol — use them as chart markers
+  // so historical signals are visible immediately (not only when a new one fires).
+  const signalsParams = useMemo(() => ({ symbol, limit: 100 }), [symbol]);
+  const { data: dbSignals } = useListSignals(signalsParams);
+
+  // Convert DB signals → markers; deduplicate with in-session markers by epoch
+  const allMarkers = useMemo<SignalMarker[]>(() => {
+    const epochsSeen = new Set<number>();
+    const result: SignalMarker[] = [];
+
+    // In-session markers take priority (exact epoch from the live candle close)
+    for (const m of signalMarkers) {
+      if (!epochsSeen.has(m.epoch)) {
+        epochsSeen.add(m.epoch);
+        result.push(m);
+      }
+    }
+
+    // Historical DB markers (approximate epoch from createdAt)
+    for (const sig of dbSignals ?? []) {
+      if (!sig.isValid) continue;
+      const epoch = signalToMarkerEpoch(sig.createdAt);
+      if (!epochsSeen.has(epoch)) {
+        epochsSeen.add(epoch);
+        result.push({
+          epoch,
+          direction: sig.direction as "BUY" | "SELL",
+        });
+      }
+    }
+
+    return result;
+  }, [signalMarkers, dbSignals]);
+
   const handleSymbolChange = (newSymbol: string) => {
     setSymbol(newSymbol);
     setActiveSymbol(newSymbol);
@@ -40,7 +89,12 @@ export default function Dashboard() {
 
   const handleAlertsToggle = async () => {
     const next = !alertsEnabled;
-    if (next) await requestNotificationPermission();
+    if (next) {
+      // Must happen inside the click handler (user gesture) so AudioContext
+      // is created/resumed before the browser autoplay policy kicks in.
+      initAudioContext();
+      await requestNotificationPermission();
+    }
     setAlertsEnabled(next);
   };
 
@@ -92,7 +146,7 @@ export default function Dashboard() {
         </Select>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* Alert toggle */}
+          {/* Alert toggle — initAudioContext() called here (user gesture) */}
           <Button
             variant="outline"
             size="sm"
@@ -133,7 +187,7 @@ export default function Dashboard() {
           <div className="flex flex-col gap-3 p-3">
             <div className="rounded-lg border border-border bg-card overflow-hidden relative shadow-md" style={{ height: 260 }}>
               {candles.length > 0 ? (
-                <MainChart candles={candles} maValues={maValues} markers={signalMarkers} />
+                <MainChart candles={candles} maValues={maValues} markers={allMarkers} />
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center text-muted-foreground font-mono text-sm">
                   WAITING FOR TICK DATA...
@@ -167,7 +221,7 @@ export default function Dashboard() {
             <div className="col-span-3 flex flex-col gap-4 min-h-0">
               <div className="flex-[2] rounded-lg border border-border bg-card overflow-hidden relative shadow-md min-h-0">
                 {candles.length > 0 ? (
-                  <MainChart candles={candles} maValues={maValues} markers={signalMarkers} />
+                  <MainChart candles={candles} maValues={maValues} markers={allMarkers} />
                 ) : (
                   <div className="absolute inset-0 flex items-center justify-center text-muted-foreground font-mono text-sm">
                     WAITING FOR TICK DATA...
