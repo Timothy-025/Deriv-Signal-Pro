@@ -28,6 +28,9 @@ export function useDerivSocket(
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const symbolRef = useRef(symbol);
   const lastSavedEpochRef = useRef<number | null>(null);
+  // Tracks whether we've already analyzed the closed candle after history loads,
+  // so we don't repeat the on-connect analysis on every subsequent tick.
+  const historyAnalyzedRef = useRef(false);
 
   // Canonical source of truth for candles — updated synchronously in the
   // event handler so analysis never reads stale state via closure.
@@ -69,6 +72,7 @@ export function useDerivSocket(
     setCandles([]);
     setSignalMarkers([]);
     lastSavedEpochRef.current = null;
+    historyAnalyzedRef.current = false;
 
     const es = new EventSource(getStreamUrl(sym));
     esRef.current = es;
@@ -109,8 +113,47 @@ export function useDerivSocket(
 
       if (last && candle.epoch === last.epoch) {
         next[next.length - 1] = candle;
+
+        // ── On-connect analysis ──────────────────────────────────────────────
+        // First live tick after history loads: immediately analyse the most
+        // recently CLOSED candle (second-to-last) so a signal fires right away
+        // without waiting up to 15 minutes for the next M15 boundary.
+        if (!historyAnalyzedRef.current && next.length >= 2) {
+          historyAnalyzedRef.current = true;
+          const closedCandles = next.slice(0, -1);          // all except forming candle
+          const closedLast    = closedCandles[closedCandles.length - 1];
+          const analysis      = analyzeSignal(closedCandles);
+          if (analysis?.isValid && lastSavedEpochRef.current !== closedLast.epoch) {
+            lastSavedEpochRef.current = closedLast.epoch;
+            const closedEpoch = closedLast.epoch;
+            const dir = analysis.direction as "BUY" | "SELL";
+            createSignalRef.current.mutate({
+              data: {
+                symbol:          symbolRef.current,
+                direction:       analysis.direction,
+                confluenceScore: analysis.confluenceScore,
+                isValid:         analysis.isValid,
+                stochValue:      analysis.stochValue,
+                macdValue:       analysis.macdValue,
+                aoValue:         analysis.aoValue,
+                maPosition:      analysis.maPosition,
+                price:           analysis.price,
+              },
+            }, {
+              onSuccess: () => {
+                setSignalMarkers(prev => [...prev, { epoch: closedEpoch, direction: dir }]);
+                onValidSignalRef.current?.(dir, symbolRef.current);
+                toastRef.current({
+                  title: `Signal Saved: ${symbolRef.current}`,
+                  description: `${dir} — ${analysis.confluenceScore}/4 confluence`,
+                });
+              },
+            });
+          }
+        }
       } else if (!last || candle.epoch > last.epoch) {
         // New candle opened → previous candle just closed — analyse & save.
+        historyAnalyzedRef.current = true;
         if (last) {
           const analysis = analyzeSignal(next);
           if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
