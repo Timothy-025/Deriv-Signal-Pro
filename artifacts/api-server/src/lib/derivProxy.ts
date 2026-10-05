@@ -2,7 +2,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { IncomingMessage } from "http";
 import { logger } from "./logger";
 
-const DERIV_WS_URL = "wss://ws.binaryws.com/websockets/v3?app_id=1";
+const DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public";
 
 export function setupDerivProxy(wss: WebSocketServer) {
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {

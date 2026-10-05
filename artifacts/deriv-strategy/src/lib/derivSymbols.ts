@@ -1,19 +1,6 @@
-/**
- * Fetches live active symbols directly from Deriv's WebSocket API (browser-side).
- * Tries multiple app_id/endpoint combos in sequence until one returns symbols.
- */
-
-const DERIV_WS_CANDIDATES = [
-  "wss://ws.binaryws.com/websockets/v3?app_id=1",
-  "wss://ws.derivws.com/websockets/v3?app_id=1",
-  "wss://ws.binaryws.com/websockets/v3?app_id=36300",
-  "wss://ws.derivws.com/websockets/v3?app_id=36300",
-];
-
-// Pick the first URL that successfully returns active_symbols; export it
-// so useDerivSocket can use the same working endpoint.
-export let WORKING_WS_URL = DERIV_WS_CANDIDATES[0];
-export const DERIV_WS_URL = DERIV_WS_CANDIDATES[0];
+/** Deriv's unauthenticated public market-data WebSocket. */
+export const DERIV_WS_URL =
+  "wss://api.derivws.com/trading/v1/options/ws/public";
 
 export interface DerivInstrument {
   symbol: string;
@@ -46,11 +33,11 @@ function tryFetch(url: string): Promise<DerivInstrument[] | null> {
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data as string);
-        if (data.msg_type === "active_symbols") {
+        if (data.msg_type === "active_symbols" && Array.isArray(data.active_symbols)) {
           clearTimeout(timeout);
           ws.close();
 
-          const all: any[] = data.active_symbols ?? [];
+          const all: any[] = data.active_symbols;
           console.log(`[derivSymbols] ${url} → ${all.length} symbols`);
           if (all.length > 0) {
             const markets = [...new Set(all.map((s: any) => s.market))];
@@ -71,13 +58,17 @@ function tryFetch(url: string): Promise<DerivInstrument[] | null> {
           );
           const source = volidx.length > 0 ? volidx : all;
 
-          resolve(
-            source.map((s: any) => ({
-              symbol: String(s.symbol),
-              displayName: String(s.display_name),
+          resolve(source.flatMap((s: any) => {
+            const symbol = s.underlying_symbol ?? s.symbol;
+            if (!symbol) return [];
+            return [{
+              symbol: String(symbol),
+              displayName: String(
+                s.underlying_symbol_name ?? s.display_name ?? symbol,
+              ),
               category: subcategoryFor(String(s.submarket ?? s.market)),
-            })),
-          );
+            }];
+          }));
         }
       } catch {
         /* ignore */
@@ -100,16 +91,12 @@ export async function fetchDerivInstruments(): Promise<DerivInstrument[]> {
   if (fetchPromise) return fetchPromise;
 
   fetchPromise = (async () => {
-    for (const url of DERIV_WS_CANDIDATES) {
-      const result = await tryFetch(url);
-      if (result && result.length > 0) {
-        WORKING_WS_URL = url;
-        console.log("[derivSymbols] using URL:", url);
-        cachedInstruments = result;
-        return result;
-      }
+    const result = await tryFetch(DERIV_WS_URL);
+    if (result && result.length > 0) {
+      cachedInstruments = result;
+      return result;
     }
-    console.warn("[derivSymbols] all endpoints returned empty, using fallback");
+    console.warn("[derivSymbols] public endpoint returned no symbols, using fallback");
     cachedInstruments = FALLBACK_INSTRUMENTS;
     return FALLBACK_INSTRUMENTS;
   })();

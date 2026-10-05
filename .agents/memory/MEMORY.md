@@ -1,0 +1,1 @@
+- [Deriv public WebSocket](deriv-public-websocket.md) — connect directly to the public gateway; don’t send a `ws_public` JSON message.

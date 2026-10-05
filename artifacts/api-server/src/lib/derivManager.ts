@@ -12,7 +12,7 @@ export interface Candle {
 type CandleListener = (candle: Candle, isNew: boolean) => void;
 type ErrorListener = (code: string, message: string) => void;
 
-const DERIV_WS_URL = "wss://ws.binaryws.com/websockets/v3?app_id=1";
+const DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public";
 const RECONNECT_DELAY = 3000;
 const PING_INTERVAL_MS = 25_000;
 
@@ -158,10 +158,10 @@ class DerivManager {
     // Active symbols response
     if (data.msg_type === "active_symbols" && Array.isArray(data.active_symbols)) {
       const symbols: DerivSymbol[] = data.active_symbols.map((s: any) => ({
-        symbol: String(s.symbol),
-        displayName: String(s.display_name),
+        symbol: String(s.underlying_symbol ?? s.symbol),
+        displayName: String(s.underlying_symbol_name ?? s.display_name ?? s.underlying_symbol ?? s.symbol),
         market: String(s.market),
-        submarket: String(s.submarket ?? ""),
+        submarket: String(s.submarket ?? s.subgroup ?? ""),
       }));
       this.activeSymbolsCache = symbols;
       logger.info({ count: symbols.length }, "DerivManager: received active symbols");
