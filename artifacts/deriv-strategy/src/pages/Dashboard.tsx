@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useListInstruments, useListSignals } from "@workspace/api-client-react";
 import { useDerivSocket } from "../hooks/useDerivSocket";
+import { FALLBACK_INSTRUMENTS, GOLD_INSTRUMENT } from "../lib/derivSymbols";
 import { analyzeSignal } from "../utils/signalAnalyzer";
 import { calcMA, calcStoch, calcMACD, calcAO } from "../utils/indicators";
 import { MainChart } from "../components/MainChart";
@@ -30,8 +31,11 @@ function signalToMarkerEpoch(createdAt: string): number {
 }
 
 export default function Dashboard() {
-  const { data: instruments } = useListInstruments({ query: { queryKey: ["/api/instruments"] } });
-  const [symbol, setSymbol] = useState("R_100");
+  const { data: apiInstruments } = useListInstruments({ query: { queryKey: ["/api/instruments"] } });
+  const instruments = apiInstruments?.length ? apiInstruments : FALLBACK_INSTRUMENTS;
+  const [marketTab, setMarketTab] = useState<"indices" | "gold">("indices");
+  const [symbol, setSymbol] = useState("1HZ100V");
+  const [lastIndexSymbol, setLastIndexSymbol] = useState("1HZ100V");
   const [alertsEnabled, setAlertsEnabled] = useState(false);
 
   // Keep a fresh ref so the stable onValidSignal callback always reads the latest flag
@@ -47,6 +51,13 @@ export default function Dashboard() {
   const { candles, status, setSymbol: setActiveSymbol, signalMarkers } = useDerivSocket(symbol, {
     onValidSignal: handleValidSignal,
   });
+
+  const handleMarketTabChange = (tab: "indices" | "gold") => {
+    setMarketTab(tab);
+    const nextSymbol = tab === "gold" ? GOLD_INSTRUMENT.symbol : lastIndexSymbol;
+    setSymbol(nextSymbol);
+    setActiveSymbol(nextSymbol);
+  };
 
   // Load recent signals from DB for the current symbol — use them as chart markers
   // so historical signals are visible immediately (not only when a new one fires).
@@ -84,6 +95,7 @@ export default function Dashboard() {
 
   const handleSymbolChange = (newSymbol: string) => {
     setSymbol(newSymbol);
+    setLastIndexSymbol(newSymbol);
     setActiveSymbol(newSymbol);
   };
 
@@ -122,28 +134,38 @@ export default function Dashboard() {
   }, [candles, stochValues, macdValues, aoValues]);
 
   const isMobile = useIsMobile();
-  const instrumentName = instruments?.find(i => i.symbol === symbol)?.displayName ?? symbol;
+  const instrumentName = marketTab === "gold"
+    ? GOLD_INSTRUMENT.displayName
+    : instruments?.find(i => i.symbol === symbol)?.displayName ?? symbol;
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* ── Header ── */}
       <header className="flex-shrink-0 flex items-center justify-between px-3 py-2 md:px-4 md:py-3 border-b border-border bg-card/50 gap-2">
-        <h1 className="text-sm md:text-xl font-bold tracking-tight font-mono text-primary whitespace-nowrap">
+        <h1 className="text-[11px] sm:text-sm md:text-xl font-bold tracking-tight font-mono text-primary whitespace-nowrap">
           DERIV SIGNAL PRO
         </h1>
 
-        <Select value={symbol} onValueChange={handleSymbolChange}>
-          <SelectTrigger className="w-[140px] md:w-[200px] font-mono border-border bg-card text-xs md:text-sm h-8 md:h-10">
-            <SelectValue placeholder="Select Instrument" />
-          </SelectTrigger>
-          <SelectContent>
-            {instruments?.map(inst => (
-              <SelectItem key={inst.symbol} value={inst.symbol} className="font-mono text-xs md:text-sm">
-                {inst.displayName}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {marketTab === "indices" ? (
+          <Select value={symbol} onValueChange={handleSymbolChange}>
+            <SelectTrigger className="w-[116px] sm:w-[140px] md:w-[200px] font-mono border-border bg-card text-xs md:text-sm h-8 md:h-10">
+              <SelectValue placeholder="Select Instrument" />
+            </SelectTrigger>
+            <SelectContent>
+              {instruments
+                .filter((inst) => inst.symbol !== GOLD_INSTRUMENT.symbol)
+                .map((inst) => (
+                  <SelectItem key={inst.symbol} value={inst.symbol} className="font-mono text-xs md:text-sm">
+                    {inst.displayName}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <div className="h-8 md:h-10 min-w-[116px] sm:min-w-[140px] md:min-w-[200px] flex items-center justify-center rounded-md border border-amber-400/40 bg-amber-400/10 px-3 font-mono text-xs md:text-sm text-amber-300">
+            XAU / USD
+          </div>
+        )}
 
         <div className="flex items-center gap-2 shrink-0">
           {/* Alert toggle — initAudioContext() called here (user gesture) */}
@@ -175,6 +197,42 @@ export default function Dashboard() {
           </div>
         </div>
       </header>
+
+      <div
+        role="tablist"
+        aria-label="Market category"
+        className="flex flex-shrink-0 items-center gap-1 border-b border-border bg-card/30 px-3 py-2 md:px-4"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={marketTab === "indices"}
+          onClick={() => handleMarketTabChange("indices")}
+          className={`rounded-md px-3 py-1.5 font-mono text-[11px] tracking-wide transition-colors ${
+            marketTab === "indices"
+              ? "bg-primary/15 text-primary shadow-[inset_0_-2px_0_hsl(var(--primary))]"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+        >
+          INDICES
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={marketTab === "gold"}
+          onClick={() => handleMarketTabChange("gold")}
+          className={`rounded-md px-3 py-1.5 font-mono text-[11px] tracking-wide transition-colors ${
+            marketTab === "gold"
+              ? "bg-amber-400/15 text-amber-300 shadow-[inset_0_-2px_0_rgb(251_191_36)]"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+        >
+          GOLD
+        </button>
+        <span className="ml-auto font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+          {marketTab === "gold" ? "Gold / U.S. Dollar · XAUUSD" : "Synthetic indices"}
+        </span>
+      </div>
 
       {/* ── Mobile signal bar ── */}
       <div className="md:hidden flex-shrink-0">

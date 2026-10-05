@@ -19,6 +19,13 @@ const PING_INTERVAL_MS = 25_000;
 let reqIdCounter = 1;
 function nextReqId() { return reqIdCounter++; }
 
+export interface DerivSymbol {
+  symbol: string;
+  displayName: string;
+  market: string;
+  submarket: string;
+}
+
 class DerivManager {
   private ws: WebSocket | null = null;
   private connected = false;
@@ -36,6 +43,11 @@ class DerivManager {
   private activeSymbol: string | null = null;
   // Whether a subscribe call is already pending (prevents double-subscribe on reconnect)
   private subscribePending = false;
+
+  // Active symbols cache
+  private activeSymbolsCache: DerivSymbol[] | null = null;
+  private activeSymbolsResolvers: Array<(s: DerivSymbol[]) => void> = [];
+  private activeSymbolsRequested = false;
 
   constructor() {
     this.connect();
@@ -74,6 +86,11 @@ class DerivManager {
           this.ws.send(JSON.stringify({ ping: 1 }));
         }
       }, PING_INTERVAL_MS);
+
+      // Re-request active symbols if we have pending resolvers
+      if (this.activeSymbolsResolvers.length > 0 && !this.activeSymbolsCache) {
+        this.ws!.send(JSON.stringify({ active_symbols: "brief", product_type: "basic", req_id: 9999 }));
+      }
     });
 
     this.ws.on("message", (data) => {
@@ -134,6 +151,24 @@ class DerivManager {
 
     // Ping/pong — ignore
     if (data.msg_type === "ping" || data.msg_type === "pong") return;
+
+    // Debug: log every incoming message
+    logger.info({ msg_type: data.msg_type, has_error: !!data.error, req_id: data.req_id, raw_snippet: raw.slice(0, 300) }, "DerivManager: raw message");
+
+    // Active symbols response
+    if (data.msg_type === "active_symbols" && Array.isArray(data.active_symbols)) {
+      const symbols: DerivSymbol[] = data.active_symbols.map((s: any) => ({
+        symbol: String(s.symbol),
+        displayName: String(s.display_name),
+        market: String(s.market),
+        submarket: String(s.submarket ?? ""),
+      }));
+      this.activeSymbolsCache = symbols;
+      logger.info({ count: symbols.length }, "DerivManager: received active symbols");
+      for (const resolve of this.activeSymbolsResolvers) resolve(symbols);
+      this.activeSymbolsResolvers = [];
+      return;
+    }
 
     if (data.error) {
       // Identify which symbol this error belongs to via req_id or activeSymbol
@@ -220,6 +255,18 @@ class DerivManager {
         for (const fn of listeners) fn(candle, isNew);
       }
     }
+  }
+
+  getActiveSymbols(): Promise<DerivSymbol[]> {
+    if (this.activeSymbolsCache) return Promise.resolve(this.activeSymbolsCache);
+    return new Promise((resolve) => {
+      this.activeSymbolsResolvers.push(resolve);
+      if (!this.activeSymbolsRequested) {
+        this.activeSymbolsRequested = true;
+        // No product_type filter — return all symbols regardless of account type
+        this.send({ active_symbols: "brief", req_id: 9999 });
+      }
+    });
   }
 
   subscribe(symbol: string, onCandle: CandleListener, onError: ErrorListener) {

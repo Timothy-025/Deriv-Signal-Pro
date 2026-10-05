@@ -3,20 +3,23 @@ import { Candle } from "../utils/indicators";
 import { useCreateSignal } from "@workspace/api-client-react";
 import { analyzeSignal } from "../utils/signalAnalyzer";
 import { useToast } from "@/hooks/use-toast";
+import { DERIV_WS_URL } from "../lib/derivSymbols";
 
 export type ConnectionStatus = "Connecting" | "Live" | "Disconnected";
 export type SignalMarker = { epoch: number; direction: "BUY" | "SELL" };
+const RECONNECT_DELAY_MS = 4000;
+const PING_INTERVAL_MS = 25_000;
+const HISTORY_COUNT = 150;
 
-function getStreamUrl(symbol: string): string {
-  return `/api/stream/${encodeURIComponent(symbol)}`;
-}
+let reqIdCounter = 1;
+function nextReqId() { return reqIdCounter++; }
 
 interface UseDerivSocketOptions {
   onValidSignal?: (direction: "BUY" | "SELL", symbol: string) => void;
 }
 
 export function useDerivSocket(
-  initialSymbol: string = "R_100",
+  initialSymbol: string = "1HZ100V",
   options: UseDerivSocketOptions = {},
 ) {
   const [symbol, setSymbol] = useState(initialSymbol);
@@ -24,210 +27,199 @@ export function useDerivSocket(
   const [status, setStatus] = useState<ConnectionStatus>("Disconnected");
   const [signalMarkers, setSignalMarkers] = useState<SignalMarker[]>([]);
 
-  const esRef = useRef<EventSource | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const genRef = useRef(0);
   const symbolRef = useRef(symbol);
   const lastSavedEpochRef = useRef<number | null>(null);
-  // Tracks whether we've already analyzed the closed candle after history loads,
-  // so we don't repeat the on-connect analysis on every subsequent tick.
   const historyAnalyzedRef = useRef(false);
-
-  // Canonical source of truth for candles — updated synchronously in the
-  // event handler so analysis never reads stale state via closure.
   const candlesRef = useRef<Candle[]>([]);
+  const historyReqIdRef = useRef<number>(0);
 
-  // Generation counter — incremented on every connect() call so that
-  // messages from a closed connection are silently discarded.
-  const genRef = useRef(0);
-
-  // Keep a fresh ref to the callback so the stable connect() closure always
-  // calls the latest version without needing to re-create the EventSource.
   const onValidSignalRef = useRef(options.onValidSignal);
   useEffect(() => { onValidSignalRef.current = options.onValidSignal; }, [options.onValidSignal]);
-
   useEffect(() => { symbolRef.current = symbol; }, [symbol]);
 
   const createSignalMutation = useCreateSignal();
   const { toast } = useToast();
-
   const createSignalRef = useRef(createSignalMutation);
   const toastRef = useRef(toast);
   useEffect(() => { createSignalRef.current = createSignalMutation; }, [createSignalMutation]);
   useEffect(() => { toastRef.current = toast; }, [toast]);
 
+  const tryAnalyzeAndSave = useCallback((candles: Candle[], closedCandle: Candle) => {
+    if (lastSavedEpochRef.current === closedCandle.epoch) return;
+    const analysis = analyzeSignal(candles);
+    if (!analysis?.isValid) return;
+
+    lastSavedEpochRef.current = closedCandle.epoch;
+    const dir = analysis.direction as "BUY" | "SELL";
+    const closedEpoch = closedCandle.epoch;
+    const sym = symbolRef.current;
+
+    createSignalRef.current.mutate({
+      data: {
+        symbol: sym,
+        direction: analysis.direction,
+        confluenceScore: analysis.confluenceScore,
+        isValid: analysis.isValid,
+        stochValue: analysis.stochValue,
+        macdValue: analysis.macdValue,
+        aoValue: analysis.aoValue,
+        maPosition: analysis.maPosition,
+        price: analysis.price,
+      },
+    }, {
+      onSuccess: () => {
+        setSignalMarkers(prev => [...prev, { epoch: closedEpoch, direction: dir }]);
+        onValidSignalRef.current?.(dir, sym);
+        toastRef.current({
+          title: `Signal: ${sym}`,
+          description: `${dir} — ${analysis.confluenceScore}/4 confluence`,
+        });
+      },
+    });
+  }, []);
+
   const connect = useCallback((sym: string) => {
-    if (reconnectRef.current) {
-      clearTimeout(reconnectRef.current);
-      reconnectRef.current = null;
-    }
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
+    // Cancel pending reconnect
+    if (reconnectRef.current) { clearTimeout(reconnectRef.current); reconnectRef.current = null; }
+    if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null; }
+    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
 
     const gen = ++genRef.current;
-
-    setStatus("Connecting");
     candlesRef.current = [];
+    historyReqIdRef.current = 0;
     setCandles([]);
     setSignalMarkers([]);
+    setStatus("Connecting");
     lastSavedEpochRef.current = null;
     historyAnalyzedRef.current = false;
 
-    const es = new EventSource(getStreamUrl(sym));
-    esRef.current = es;
+    const ws = new WebSocket(DERIV_WS_URL);
+    wsRef.current = ws;
 
-    es.onopen = () => {
-      if (genRef.current !== gen) return;
+    ws.onopen = () => {
+      if (genRef.current !== gen) { ws.close(); return; }
       setStatus("Live");
+
+      // Request history + live subscription in one shot
+      const reqId = nextReqId();
+      historyReqIdRef.current = reqId;
+      ws.send(JSON.stringify({
+        ticks_history: sym,
+        subscribe: 1,
+        count: HISTORY_COUNT,
+        end: "latest",
+        granularity: 900,
+        style: "candles",
+        adjust_start_time: 1,
+        req_id: reqId,
+      }));
+
+      // Keep-alive ping
+      pingRef.current = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ping: 1 }));
+      }, PING_INTERVAL_MS);
     };
 
-    es.onmessage = (event) => {
+    ws.onmessage = (event) => {
       if (genRef.current !== gen) return;
 
-      let parsed: { candle: Candle; isNew: boolean };
-      try {
-        parsed = JSON.parse(event.data);
-      } catch {
+      let data: any;
+      try { data = JSON.parse(event.data); } catch { return; }
+
+      if (data.msg_type === "ping" || data.msg_type === "pong") return;
+
+      // History batch (msg_type === "candles")
+      if (
+        (data.msg_type === "candles" || data.msg_type === "history") &&
+        Array.isArray(data.candles)
+      ) {
+        const batch: Candle[] = data.candles.map((c: any) => ({
+          epoch: Number(c.epoch),
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+        }));
+        candlesRef.current = batch;
+        setCandles([...batch]);
         return;
       }
 
-      const { candle, isNew } = parsed;
+      // Live tick (msg_type === "ohlc")
+      if (data.msg_type === "ohlc" && data.ohlc) {
+        const ohlc = data.ohlc;
+        const candle: Candle = {
+          epoch: Number(ohlc.open_time ?? ohlc.epoch),
+          open: Number(ohlc.open),
+          high: Number(ohlc.high),
+          low: Number(ohlc.low),
+          close: Number(ohlc.close),
+        };
 
-      if (!isNew) {
-        const cur = candlesRef.current;
-        if (cur.some(c => c.epoch === candle.epoch)) return;
-        const next = [...cur];
-        let i = next.length;
-        while (i > 0 && next[i - 1].epoch > candle.epoch) i--;
-        next.splice(i, 0, candle);
+        const prev = candlesRef.current;
+        const last = prev[prev.length - 1];
+        let next = [...prev];
+
+        if (last && candle.epoch === last.epoch) {
+          // Update forming candle
+          next[next.length - 1] = candle;
+
+          // On-connect: analyze the last closed candle the first time a live tick arrives
+          if (!historyAnalyzedRef.current && next.length >= 2) {
+            historyAnalyzedRef.current = true;
+            const closedCandles = next.slice(0, -1);
+            tryAnalyzeAndSave(closedCandles, closedCandles[closedCandles.length - 1]);
+          }
+        } else if (!last || candle.epoch > last.epoch) {
+          // New candle — the previous one just closed
+          historyAnalyzedRef.current = true;
+          if (last) {
+            tryAnalyzeAndSave(next, last);
+          }
+          next.push(candle);
+          if (next.length > 250) next.shift();
+        }
+
         candlesRef.current = next;
         setCandles(next);
         return;
       }
 
-      // ── Live candle update ─────────────────────────────────────────────
-      const prev = candlesRef.current;
-      const last = prev[prev.length - 1];
-      const next = [...prev];
-
-      if (last && candle.epoch === last.epoch) {
-        next[next.length - 1] = candle;
-
-        // ── On-connect analysis ──────────────────────────────────────────────
-        // First live tick after history loads: immediately analyse the most
-        // recently CLOSED candle (second-to-last) so a signal fires right away
-        // without waiting up to 15 minutes for the next M15 boundary.
-        if (!historyAnalyzedRef.current && next.length >= 2) {
-          historyAnalyzedRef.current = true;
-          const closedCandles = next.slice(0, -1);          // all except forming candle
-          const closedLast    = closedCandles[closedCandles.length - 1];
-          const analysis      = analyzeSignal(closedCandles);
-          if (analysis?.isValid && lastSavedEpochRef.current !== closedLast.epoch) {
-            lastSavedEpochRef.current = closedLast.epoch;
-            const closedEpoch = closedLast.epoch;
-            const dir = analysis.direction as "BUY" | "SELL";
-            createSignalRef.current.mutate({
-              data: {
-                symbol:          symbolRef.current,
-                direction:       analysis.direction,
-                confluenceScore: analysis.confluenceScore,
-                isValid:         analysis.isValid,
-                stochValue:      analysis.stochValue,
-                macdValue:       analysis.macdValue,
-                aoValue:         analysis.aoValue,
-                maPosition:      analysis.maPosition,
-                price:           analysis.price,
-              },
-            }, {
-              onSuccess: () => {
-                setSignalMarkers(prev => [...prev, { epoch: closedEpoch, direction: dir }]);
-                onValidSignalRef.current?.(dir, symbolRef.current);
-                toastRef.current({
-                  title: `Signal Saved: ${symbolRef.current}`,
-                  description: `${dir} — ${analysis.confluenceScore}/4 confluence`,
-                });
-              },
-            });
-          }
-        }
-      } else if (!last || candle.epoch > last.epoch) {
-        // New candle opened → previous candle just closed — analyse & save.
-        historyAnalyzedRef.current = true;
-        if (last) {
-          const analysis = analyzeSignal(next);
-          if (analysis?.isValid && lastSavedEpochRef.current !== last.epoch) {
-            lastSavedEpochRef.current = last.epoch;
-            const closedEpoch = last.epoch;
-            const dir = analysis.direction as "BUY" | "SELL";
-
-            createSignalRef.current.mutate({
-              data: {
-                symbol: symbolRef.current,
-                direction: analysis.direction,
-                confluenceScore: analysis.confluenceScore,
-                isValid: analysis.isValid,
-                stochValue: analysis.stochValue,
-                macdValue: analysis.macdValue,
-                aoValue: analysis.aoValue,
-                maPosition: analysis.maPosition,
-                price: analysis.price,
-              },
-            }, {
-              onSuccess: () => {
-                // Place marker on chart at the closed candle's timestamp
-                setSignalMarkers(prev => [...prev, { epoch: closedEpoch, direction: dir }]);
-                // Fire the alert callback (Dashboard decides whether to play sound / notify)
-                onValidSignalRef.current?.(dir, symbolRef.current);
-                toastRef.current({
-                  title: `Signal Saved: ${symbolRef.current}`,
-                  description: `${dir} — ${analysis.confluenceScore}/4 confluence`,
-                });
-              },
-            });
-          }
-        }
-        next.push(candle);
-        if (next.length > 250) next.shift();
+      // Error from Deriv
+      if (data.error) {
+        console.warn("Deriv error:", data.error.code, data.error.message);
       }
-
-      candlesRef.current = next;
-      setCandles(next);
     };
 
-    es.addEventListener("error", (event: MessageEvent) => {
-      if (genRef.current !== gen) return;
-      try {
-        const { message } = JSON.parse(event.data);
-        console.warn("Deriv API error:", message);
-      } catch { /* ignore */ }
-    });
-
-    es.onerror = () => {
+    ws.onerror = () => {
       if (genRef.current !== gen) return;
       setStatus("Disconnected");
-      es.close();
-      esRef.current = null;
+    };
+
+    ws.onclose = () => {
+      if (genRef.current !== gen) return;
+      if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null; }
+      setStatus("Disconnected");
       reconnectRef.current = setTimeout(() => {
         if (genRef.current === gen) connect(symbolRef.current);
-      }, 4000);
+      }, RECONNECT_DELAY_MS);
     };
-  }, []);
+  }, [tryAnalyzeAndSave]);
 
+  // Connect once on mount and reconnect when the selected symbol changes.
   useEffect(() => {
     connect(symbol);
     return () => {
-      if (reconnectRef.current) clearTimeout(reconnectRef.current);
-      if (esRef.current) { esRef.current.close(); esRef.current = null; }
       genRef.current++;
+      if (reconnectRef.current) clearTimeout(reconnectRef.current);
+      if (pingRef.current) clearInterval(pingRef.current);
+      if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    connect(symbol);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol]);
+  }, [connect, symbol]);
 
   return { symbol, setSymbol, candles, status, signalMarkers };
 }
