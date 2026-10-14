@@ -58,7 +58,7 @@ export function sendSignalNotification(direction: string, symbol: string): void 
   try {
     new Notification(`${direction} Signal — ${symbol}`, {
       body: "Valid trade detected on M15 timeframe",
-      icon: "/favicon.png",
+      icon: "/pwa-icon-512.png",
     });
   } catch {
     // Not available in this context
