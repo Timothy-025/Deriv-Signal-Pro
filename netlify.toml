@@ -1,0 +1,10 @@
+[build]
+  command = "pnpm --filter @workspace/deriv-strategy... run build"
+  # Vite writes the site to dist/public (see artifacts/deriv-strategy/vite.config.ts)
+  publish = "artifacts/deriv-strategy/dist/public"
+
+# The app uses client-side routing (wouter), so serve index.html for unknown paths
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
